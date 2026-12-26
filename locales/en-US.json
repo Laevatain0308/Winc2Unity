@@ -1,0 +1,5 @@
+{
+  "plugin.name": "Unity (Winc2Unity)",
+  "plugin.description": "Unity C# LSP proxy (Winc2Unity) and ShaderLab / ComputeShader / Unity HLSL syntax highlighting.",
+  "require.lsp": "Install or symlink winc-unity-lsp into PATH (for example /opt/homebrew/bin/winc-unity-lsp)."
+}

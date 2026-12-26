@@ -1,0 +1,55 @@
+{
+  "$schema": "https://winc.si/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "type": "declarative",
+  "license": "MIT",
+  "id": "laevatain.unity",
+  "name": "%plugin.name%",
+  "version": "0.1.0",
+  "winc": ">=0.3.1000",
+  "description": "%plugin.description%",
+  "platforms": ["macos"],
+  "permissions": [
+    {
+      "kind": "process",
+      "command": "winc-unity-lsp"
+    }
+  ],
+  "requires": [
+    {
+      "program": "winc-unity-lsp",
+      "message": "%require.lsp%"
+    }
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "shaderlab",
+        "name": "ShaderLab",
+        "extensions": ["shader"],
+        "grammar": "grammars/shaderlab.syntax",
+        "editor": {
+          "tabWidth": 4,
+          "insertSpaces": true
+        }
+      },
+      {
+        "id": "unity-hlsl",
+        "name": "Unity HLSL",
+        "extensions": ["compute", "cginc", "hlslinc", "cg", "hlsl", "hlsli"],
+        "grammar": "grammars/unity-hlsl.syntax",
+        "editor": {
+          "tabWidth": 4,
+          "insertSpaces": true
+        }
+      }
+    ],
+    "languageServers": [
+      {
+        "language": "csharp",
+        "command": "winc-unity-lsp",
+        "platforms": ["macos"]
+      }
+    ]
+  }
+}

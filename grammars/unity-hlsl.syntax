@@ -1,0 +1,161 @@
+# Unity HLSL / ComputeShader / CG Include
+language unity-hlsl
+name "Unity HLSL"
+extensions compute cginc hlslinc cg hlsl hlsli
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+
+keywords controlKeyword
+  if else for while do switch case break continue return discard
+
+keywords keyword
+  void bool int uint dword float double
+  struct cbuffer tbuffer class interface namespace typedef const static extern uniform
+  groupshared shared volatile inline nointerpolation linear centroid noperspective sample
+  snorm unorm in out inout precise row_major column_major register packoffset default
+  true false point line triangle lineadj triangleadj export
+
+keywords type
+  bool1 bool2 bool3 bool4
+  int1 int2 int3 int4 int2x2 int2x3 int2x4 int3x2 int3x3 int3x4 int4x2 int4x3 int4x4
+  uint1 uint2 uint3 uint4
+  float1 float2 float3 float4 float2x2 float2x3 float2x4 float3x2 float3x3 float3x4 float4x2 float4x3 float4x4
+  half half1 half2 half3 half4 half2x2 half2x3 half2x4 half3x2 half3x3 half3x4 half4x2 half4x3 half4x4
+  fixed fixed1 fixed2 fixed3 fixed4 fixed2x2 fixed2x3 fixed2x4 fixed3x2 fixed3x3 fixed3x4 fixed4x2 fixed4x3 fixed4x4
+  double1 double2 double3 double4
+  real real2 real3 real4 real2x2 real3x3 real4x4
+  min16float min16float2 min16float3 min16float4 min10float min10float2 min10float3 min10float4
+  min16int min16int2 min16int3 min16int4 min16uint min16uint2 min16uint3 min16uint4
+  Texture1D Texture1DArray Texture2D Texture2DArray Texture2DMS Texture2DMSArray
+  Texture3D TextureCube TextureCubeArray
+  RWTexture1D RWTexture1DArray RWTexture2D RWTexture2DArray RWTexture3D
+  SamplerState SamplerComparisonState sampler sampler1D sampler2D sampler3D samplerCUBE
+  Buffer RWBuffer StructuredBuffer RWStructuredBuffer
+  AppendStructuredBuffer ConsumeStructuredBuffer
+  ByteAddressBuffer RWByteAddressBuffer ConstantBuffer
+  RaytracingAccelerationStructure PointStream LineStream TriangleStream InputPatch OutputPatch
+
+keywords builtin
+  abs acos all AllMemoryBarrier AllMemoryBarrierWithGroupSync any asdouble asfloat asin asint asuint
+  atan atan2 ceil clamp clip cos cosh countbits cross ddx ddx_coarse ddx_fine ddy ddy_coarse ddy_fine
+  degrees determinant DeviceMemoryBarrier DeviceMemoryBarrierWithGroupSync distance dot dst exp exp2
+  f16tof32 f32tof16 faceforward firstbithigh firstbitlow floor fma fmod frac frexp fwidth
+  GroupMemoryBarrier GroupMemoryBarrierWithGroupSync
+  InterlockedAdd InterlockedAnd InterlockedCompareExchange InterlockedCompareStore InterlockedExchange
+  InterlockedMax InterlockedMin InterlockedOr InterlockedXor
+  isfinite isinf isnan ldexp length lerp lit log log10 log2 mad max min modf mul noise normalize
+  pow radians rcp reflect refract reversebits round rsqrt saturate sign sin sincos sinh smoothstep
+  sqrt step tan tanh tex1D tex2D tex2Dbias tex2Dgrad tex2Dlod tex2Dproj tex3D texCUBE texCUBElod
+  transpose trunc
+
+role word before ( -> function
+role word after . -> field
+role word after struct cbuffer tbuffer class interface -> type
+
+mode code kind operator
+  @spaces
+  /\/\*/   comment push block-comment
+  /\/\/.*/   comment
+  /^[ \t]*#[ \t]*pragma\b/   decorator lead-space push pragma
+  /^[ \t]*#[ \t]*(?:include_with_pragmas|include|define|undef|ifdef|ifndef|if|elif|else|endif|error|line|warning)\b/   decorator lead-space push preprocessor
+  /\[[A-Za-z_][A-Za-z0-9_]*(?:\([^\]\n]*\))?\]/   decorator
+  /"/   string push double
+  /\bstruct\b/   keyword push struct-head
+  /\b(?:StructuredBuffer|RWStructuredBuffer|AppendStructuredBuffer|ConsumeStructuredBuffer|ConstantBuffer|Buffer|RWBuffer|Texture[123]D(?:Array|MS|MSArray)?|RWTexture[123]D(?:Array)?|TextureCube(?:Array)?|InputPatch|OutputPatch|PointStream|LineStream|TriangleStream)\b/   type push type-args
+  /\bSV_[A-Za-z0-9_]+\b/   attribute
+  /\b(?:POSITION|NORMAL|TANGENT|BINORMAL|TEXCOORD|COLOR|BLENDINDICES|BLENDWEIGHT|PSIZE|DEPTH)[0-9]*\b/   attribute
+  /\b(?:VPOS|VFACE)\b/   attribute
+  /\b(?:PI|TWO_PI|HALF_PI|INV_PI)\b/   property
+  /\b[A-Z][A-Z0-9_]{2,}\b/   property
+  /0[xX][0-9a-fA-F]+[uUlL]*/   number
+  /(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fFhHlL]?/   number
+  /[0-9]+(?:[eE][+-]?[0-9]+[fFhHlL]?|[uUlLfFhH]+)?/   number
+  /\bsampler_[A-Za-z0-9_]+\b/   constant
+  /_[A-Za-z0-9_]+/   constant
+  /[A-Z][A-Za-z0-9_]*/   word else type ahead /[ \t]+[A-Za-z_]/
+  /[A-Z][A-Za-z0-9_]*/   word else type ahead /\)[ \t]*[0-9]/
+  /[A-Z][A-Za-z0-9_]*/   word else constant
+  /[a-z][A-Za-z0-9_]*/   word else variable
+  /<<=|>>=|&&|\|\||<=|>=|==|!=|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|<<|>>|\+\+|--|[+\-*\/%&|^~!<>?:=]/   operator
+
+mode type-args fallthrough
+  @spaces
+  /</   operator switch type-arg-body
+
+mode type-arg-body kind operator
+  @spaces
+  /</   operator open
+  />/   operator close
+  /[0-9]+/   number
+  /[A-Za-z_][A-Za-z0-9_]*/   word else type
+
+mode struct-head kind operator
+  @spaces
+  /\/\*/   comment push block-comment
+  /\/\/.*/   comment
+  /\{/   operator switch struct-body
+  /[;),]/   operator pop
+  /[A-Za-z_][A-Za-z0-9_]*/   type
+
+mode struct-body kind operator
+  @spaces
+  /\}/   operator pop
+  /\{/   operator push struct-nested
+  /\/\*/   comment push block-comment
+  /\/\/.*/   comment
+  /^[ \t]*#[ \t]*pragma\b/   decorator lead-space push pragma
+  /^[ \t]*#[ \t]*(?:include_with_pragmas|include|define|undef|ifdef|ifndef|if|elif|else|endif|error|line|warning)\b/   decorator lead-space push preprocessor
+  /\[[A-Za-z_][A-Za-z0-9_]*(?:\([^\]\n]*\))?\]/   decorator
+  /"/   string push double
+  /\bSV_[A-Za-z0-9_]+\b/   attribute
+  /\b(?:POSITION|NORMAL|TANGENT|BINORMAL|TEXCOORD|COLOR|BLENDINDICES|BLENDWEIGHT|PSIZE|DEPTH)[0-9]*\b/   attribute
+  /\b(?:VPOS|VFACE)\b/   attribute
+  /\b(?:PI|TWO_PI|HALF_PI|INV_PI)\b/   property
+  /\b[A-Z][A-Z0-9_]{2,}\b/   property
+  /0[xX][0-9a-fA-F]+[uUlL]*/   number
+  /(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fFhHlL]?/   number
+  /[0-9]+(?:[eE][+-]?[0-9]+[fFhHlL]?|[uUlLfFhH]+)?/   number
+  /_[A-Za-z0-9_]+/   field
+  /[A-Z][A-Za-z0-9_]*/   word else type ahead /[ \t]+[A-Za-z_]/
+  /[A-Za-z_][A-Za-z0-9_]*/   word else field
+  /<<=|>>=|&&|\|\||<=|>=|==|!=|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|<<|>>|\+\+|--|[+\-*\/%&|^~!<>?:=]/   operator
+
+mode struct-nested kind operator base code
+  /\{/   operator open
+  /\}/   operator close
+
+mode pragma kind operator eol-pop
+  @spaces
+  /\/\*/   comment push block-comment
+  /\/\/.*/   comment
+  /\\\r?$/   escape
+  /"[^"\n]*"/   string
+  /<[^>\n]*>/   string
+  /\b(?:kernel|vertex|fragment|geometry|hull|domain|surface|target|require|exclude_renderers|only_renderers|multi_compile[A-Za-z0-9_]*|shader_feature[A-Za-z0-9_]*|skip_variants|enable_d3d11_debug_symbols|use_dxc|prefer_hlslcc)\b/   controlKeyword
+  /\b[A-Z_][A-Z0-9_]{2,}\b/   macro
+  /\b_\b/   macro
+  /[0-9]+(?:\.[0-9]+)?/   number
+  /[A-Za-z_][A-Za-z0-9_]*/   builtin
+
+mode preprocessor kind operator eol-pop
+  @spaces
+  /\/\*/   comment push block-comment
+  /\/\/.*/   comment
+  /\\\r?$/   escape
+  /"[^"\n]*"/   string
+  /<[^>\n]*>/   string
+  /[0-9]+(?:\.[0-9]+)?/   number
+  /[A-Za-z_][A-Za-z0-9_]*/   property
+
+mode block-comment kind comment
+  /\*\//   comment pop
+  /[^*]+/   comment
+
+mode double kind string
+  /\\(?:x[0-9a-fA-F]{1,4}|u[0-9a-fA-F]{4}|[0-7]{1,3}|.|$)/   escape
+  /"/   string pop
+  /[^"\\]+/   string
+
+fragment spaces
+  /[ \t]+/   skip

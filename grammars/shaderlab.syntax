@@ -1,0 +1,66 @@
+# Unity ShaderLab
+language shaderlab
+name ShaderLab
+extensions shader
+comment line "//"
+comment block "/*" "*/"
+indent-after "{(["
+
+keywords tag
+  Shader Properties SubShader Pass Category Tags Fallback CustomEditor CustomEditorForRenderPipeline
+  UsePass GrabPass Name PackageRequirements LOD Cull ZWrite ZTest Blend BlendOp AlphaToMask
+  ColorMask Offset Stencil Ref ReadMask WriteMask Comp CompFront CompBack Fail FailFront FailBack
+  ZFail ZFailFront ZFailBack Conservative Lighting Material SeparateSpecular SetTexture Combine Fog
+
+keywords type
+  Float Int Integer Range Color Vector Cube CubeArray Any
+
+keywords constant
+  Off On Front Back Always Never Less LEqual Equal GEqual Greater NotEqual
+  Zero One SrcColor SrcAlpha DstColor DstAlpha OneMinusSrcColor OneMinusSrcAlpha
+  OneMinusDstColor OneMinusDstAlpha Add Sub RevSub Min Max
+  Keep Replace IncrSat DecrSat Invert IncrWrap DecrWrap
+  True False RGBA RGB R G B A
+
+mode code
+  @spaces
+  /\/\*/   comment push block-comment
+  /\/\/.*/   comment
+  /\bHLSL(?:PROGRAM|INCLUDE)\b/   tag embed unity-hlsl delim "" "ENDHLSL" delim-line
+  /\bCG(?:PROGRAM|INCLUDE)\b/   tag embed unity-hlsl delim "" "ENDCG" delim-line
+  /\bGLSL(?:PROGRAM|INCLUDE)\b/   tag embed glsl delim "" "ENDGLSL" delim-line
+  /"/   string push double
+  /\[_[A-Za-z0-9_]+\]/   property
+  /\[/   text push prop-attr
+  /\b(?:2DArray|2D|3D)\b/   type
+  /[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/   number
+  /[+-]?[0-9]+/   number
+  /_[A-Za-z0-9_]+/   property
+  /[A-Za-z_][A-Za-z0-9_]*/   word
+  /=/   operator
+
+mode prop-attr kind text eol-pop
+  @spaces
+  /\]/   text pop
+  /\(/   text push prop-attr-args
+  /[A-Za-z_][A-Za-z0-9_]*/   type
+
+mode prop-attr-args kind text eol-pop
+  @spaces
+  /\)/   text pop
+  /"/   string push double
+  /[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?/   number
+  /[+-]?[0-9]+/   number
+  /[A-Za-z_][A-Za-z0-9_]*/   text
+
+mode block-comment kind comment
+  /\*\//   comment pop
+  /[^*]+/   comment
+
+mode double kind string
+  /\\(?:.|$)/   escape
+  /"/   string pop
+  /[^"\\]+/   string
+
+fragment spaces
+  /[ \t]+/   skip

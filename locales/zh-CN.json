@@ -1,0 +1,5 @@
+{
+  "plugin.name": "Unity（Winc2Unity）",
+  "plugin.description": "提供 Unity C# 语言服务器代理（Winc2Unity）以及 ShaderLab、ComputeShader 与 Unity HLSL 语法高亮。",
+  "require.lsp": "请将 winc-unity-lsp 链接到 PATH 中（例如 /opt/homebrew/bin/winc-unity-lsp）。"
+}
