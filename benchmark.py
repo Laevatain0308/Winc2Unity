@@ -30,6 +30,27 @@ def read(stream):
     return json.loads(stream.read(int(headers[b"content-length"])))
 
 
+def tree_rss_mib(root_pid: int) -> tuple[float, str]:
+    rows = {}
+    for line in subprocess.check_output(
+        ["/bin/ps", "-axo", "pid=,ppid=,rss=,comm="], text=True
+    ).splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        pid, ppid, rss, comm = int(parts[0]), int(parts[1]), int(parts[2]) / 1024.0, parts[3]
+        rows[pid] = (ppid, rss, Path(comm).name)
+    ids = {root_pid} if root_pid in rows else set()
+    while True:
+        more = {pid for pid, (ppid, _, _) in rows.items() if ppid in ids} - ids
+        if not more:
+            break
+        ids |= more
+    total = round(sum(rows[i][1] for i in ids), 1)
+    detail = "|".join(f"{rows[i][2]}={rows[i][1]:.1f}" for i in sorted(ids))
+    return total, detail
+
+
 def run(proc, root, start):
     seq = itertools.count(1)
     samples = {}
@@ -94,6 +115,8 @@ def run(proc, root, start):
         report = call("textDocument/diagnostic",textDocument=doc,**({"previousResultId":previous} if previous else {}))
         previous = report.get("resultId")
         assert report["kind"] == "full" and ("CS0117" in str(report)) == bad, report
+    rss_mib, rss_detail = tree_rss_mib(proc.pid)
+    print(f"Tree RSS (MiB) {rss_mib} ({rss_detail})")
     print("method, first_ms, warm_median_ms, warm_max_ms, warm_count")
     for method, timings in samples.items():
         if len(timings)>1:

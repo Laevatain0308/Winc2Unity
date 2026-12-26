@@ -1,0 +1,39 @@
+=== [1/3] FULL (Phase 1 baseline: 92 projects, 4,916 files) ===
+First correct hover (s) 14.013
+Candidates 56 references 6
+Tree RSS (MiB) 877.9 (csharp-ls=877.9)
+method, first_ms, warm_median_ms, warm_max_ms, warm_count
+textDocument/hover 13560.82 0.41 0.59 10
+textDocument/completion 106.41 1.5 2.08 10
+textDocument/definition 8.09 0.22 0.42 10
+textDocument/references 186.12 3.88 9.71 10
+textDocument/diagnostic 123.55 17.56 20.44 11
+
+=== [2/3] AUTO (Phase 2 default: 2 editable projects + 90 DLLs) ===
+First correct hover (s) 2.323
+Candidates 56 references 6
+Tree RSS (MiB) 405.2 (Python=24.4|csharp-ls=380.8)
+method, first_ms, warm_median_ms, warm_max_ms, warm_count
+textDocument/hover 1660.16 0.37 0.77 10
+textDocument/completion 115.53 1.83 7.69 10
+textDocument/definition 8.63 0.29 0.49 10
+textDocument/references 172.58 1.51 4.5 10
+textDocument/diagnostic 136.07 21.74 32.42 11
+
+=== [3/3] LAZY (Phase 2 strict on-demand: 1 active -> promote on refs) ===
+First correct hover (s) 2.162
+Candidates 56 references 6
+Tree RSS (MiB) 404.8 (Python=24.2|csharp-ls=380.6)
+method, first_ms, warm_median_ms, warm_max_ms, warm_count
+textDocument/hover 1531.63 0.36 87.18 10
+textDocument/completion 103.67 1.83 96.94 10
+textDocument/definition 9.17 0.29 4.86 10
+textDocument/references 2043.15 1.49 2.33 10
+textDocument/diagnostic 136.91 23.48 33.33 11
+
+=== PHASE 2 END-TO-END SCENARIOS (verify_phase2.py) ===
+Scenario 1 (auto, 37 Assets diagnostics + URP F12): first_hover=2.316s, 37/37 0-errors (RSS 441.2 MiB), URP DLL hover=19.2ms, URP F12 promoted ScriptableRendererFeature.cs in 2431.7ms (RSS 398.1 MiB), Mathf F12 safe=[]
+Scenario 2 (lazy Runtime->Editor + Chinese/Emoji unsaved edit): first_hover=2.087s (RSS 341.3 MiB), Curve refs promoted Editor in 2059.1ms -> 6 refs, CS0117 preserved after swap, UTF-16 recovery -> 0 errors
+Scenario 3 (lazy Editor->Runtime + stale DLL guard): VmdAsset hover=2.242s, F12=VmdAsset.cs (8.8ms), Shift+F12=28 refs (Runtime+Editor), new Curve ctor=4 refs
+Scenario 4 (auto direct PackageCache didOpen): ScriptableRendererFeature.cs auto-promoted + hover in 2306.6ms
+Scenario 5 (auto watched .csproj change): auto-reloaded + hover in 2135.5ms

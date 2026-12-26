@@ -1,11 +1,62 @@
+"""Unit and integration tests for Winc2Unity workspace, metadata, and proxy logic."""
+from __future__ import annotations
+
+import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
 from configure import configure
-from workspace import projects, solution
+from metadata import TypeIndex, extract_decompiled_type, read_typedefs
+from proxy import (
+    DocumentStore,
+    _filter_metadata_uris,
+    apply_content_changes,
+    read_rpc_message,
+    write_rpc_message,
+)
+from workspace import MSBUILD_NS, UnityWorkspace, projects, solution
+
+
+def _write_csproj(
+    path: Path,
+    *,
+    assembly_name: str | None = None,
+    compiles: list[str] = (),
+    project_refs: list[str] = (),
+    references: list[tuple[str, str]] = (),
+    nones: list[str] = (),
+    sdk_style: bool = False,
+) -> None:
+    if sdk_style:
+        proj = ET.Element("Project", Sdk="Microsoft.NET.Sdk")
+        q = lambda tag: tag
+    else:
+        ET.register_namespace("", MSBUILD_NS)
+        proj = ET.Element(f"{{{MSBUILD_NS}}}Project", ToolsVersion="4.0")
+        q = lambda tag: f"{{{MSBUILD_NS}}}{tag}"
+
+    pg = ET.SubElement(proj, q("PropertyGroup"))
+    ET.SubElement(pg, q("AssemblyName")).text = assembly_name or path.stem
+    ET.SubElement(pg, q("BaseDirectory")).text = "."
+    ET.SubElement(pg, q("OutputPath")).text = f"Temp/Bin/Debug/{path.stem}/"
+
+    ig = ET.SubElement(proj, q("ItemGroup"))
+    for c in compiles:
+        ET.SubElement(ig, q("Compile"), Include=c)
+    for n in nones:
+        ET.SubElement(ig, q("None"), Include=n)
+    for name, hint in references:
+        r = ET.SubElement(ig, q("Reference"), Include=name)
+        ET.SubElement(r, q("HintPath")).text = hint
+    for pr in project_refs:
+        ET.SubElement(ig, q("ProjectReference"), Include=pr)
+
+    ET.indent(proj)
+    ET.ElementTree(proj).write(path, encoding="utf-8", xml_declaration=True)
 
 
 class IntegrationTests(unittest.TestCase):
@@ -15,6 +66,9 @@ class IntegrationTests(unittest.TestCase):
         self.cache = Path(tmp.name) / "cache"
         self.root = Path(tmp.name).resolve() / "案例 & Unity"
         self.root.mkdir()
+        (self.root / "Assets").mkdir()
+        (self.root / "ProjectSettings").mkdir()
+        (self.root / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 6000.6.9f1\n")
         self.config = self.root / "config.json"
         self.sln = self.root / (self.root.name + ".sln")
         self.slnx = self.root / (self.root.name + ".slnx")
@@ -23,8 +77,10 @@ class IntegrationTests(unittest.TestCase):
 
     def test_prefers_sln_without_player(self):
         self.slnx.write_text('<Solution><Project Path="Missing.csproj"/></Solution>')
-        self.sln.write_text('\ufeffProject("a") = "C#", "Assembly-CSharp.csproj", "x"\r\n'
-                            'Project("a") = "Player", "Assembly-CSharp.Player.csproj", "y"')
+        self.sln.write_text(
+            '\ufeffProject("a") = "C#", "Assembly-CSharp.csproj", "x"\r\n'
+            'Project("a") = "Player", "Assembly-CSharp.Player.csproj", "y"'
+        )
         self.assertEqual(projects(self.root), [self.cs])
 
     def test_xml_and_cache(self):
@@ -43,7 +99,7 @@ class IntegrationTests(unittest.TestCase):
                 projects(self.root)
 
     def test_preserves_user_settings(self):
-        before = {"editor":{"size":16},"lsp":{"enabled":True,"commands":{"rust":"other"}}}
+        before = {"editor": {"size": 16}, "lsp": {"enabled": True, "commands": {"rust": "other"}}}
         self.config.write_text(json.dumps(before))
         for remove in [False, False, True, True]:
             configure(self.config, remove)
@@ -56,3 +112,194 @@ class IntegrationTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 configure(self.config, remove)
         self.assertEqual(self.config.read_text(), original)
+
+
+class Phase2WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = Path(tmp.name) / "cache"
+        self.root = Path(tmp.name).resolve() / "Unity & 工程"
+        (self.root / "Assets" / "Runtime").mkdir(parents=True)
+        (self.root / "Assets" / "Editor").mkdir(parents=True)
+        (self.root / "Library" / "PackageCache" / "com.pkg.a@1.0").mkdir(parents=True)
+        (self.root / "Library" / "PackageCache" / "com.pkg.b@1.0").mkdir(parents=True)
+        (self.root / "Library" / "ScriptAssemblies").mkdir(parents=True)
+
+        self.rt_cs = self.root / "Assets/Runtime/Game.cs"
+        self.ed_cs = self.root / "Assets/Editor/GameEditor.cs"
+        self.pkg_a_cs = self.root / "Library/PackageCache/com.pkg.a@1.0/PkgA.cs"
+        self.pkg_b_cs = self.root / "Library/PackageCache/com.pkg.b@1.0/PkgB.cs"
+        for f in (self.rt_cs, self.ed_cs, self.pkg_a_cs, self.pkg_b_cs):
+            f.write_text("class Dummy {}\n")
+
+        # Dependency chain: Assembly-CSharp-Editor -> Assembly-CSharp -> PkgA -> PkgB
+        _write_csproj(
+            self.root / "PkgB.csproj",
+            compiles=["Library/PackageCache/com.pkg.b@1.0/PkgB.cs"],
+        )
+        _write_csproj(
+            self.root / "PkgA.csproj",
+            compiles=["Library/PackageCache/com.pkg.a@1.0/PkgA.cs"],
+            project_refs=["PkgB.csproj"],
+        )
+        _write_csproj(
+            self.root / "Assembly-CSharp.csproj",
+            compiles=["Assets/Runtime/Game.cs"],
+            project_refs=["PkgA.csproj"],
+            nones=["Library/PackageCache/com.pkg.a@1.0/package.json"],
+        )
+        _write_csproj(
+            self.root / "Assembly-CSharp-Editor.csproj",
+            compiles=["Assets/Editor/GameEditor.cs"],
+            project_refs=["Assembly-CSharp.csproj", "PkgA.csproj"],
+        )
+        (self.root / f"{self.root.name}.slnx").write_text(
+            "<Solution>"
+            '<Project Path="Assembly-CSharp.csproj"/>'
+            '<Project Path="Assembly-CSharp-Editor.csproj"/>'
+            '<Project Path="PkgA.csproj"/>'
+            '<Project Path="PkgB.csproj"/>'
+            "</Solution>"
+        )
+
+        # Create fresh precompiled DLLs for all 4 projects (mtime newer than .cs files)
+        future = self.rt_cs.stat().st_mtime_ns + 5_000_000_000
+        for asm in ("Assembly-CSharp", "Assembly-CSharp-Editor", "PkgA", "PkgB"):
+            dll = self.root / "Library/ScriptAssemblies" / f"{asm}.dll"
+            dll.write_bytes(b"MZ")
+            os.utime(dll, ns=(future, future))
+
+    def test_dll_reuse_and_transitive_closure(self):
+        ws = UnityWorkspace(self.root)
+        self.assertEqual(ws.editable_projects, {"Assembly-CSharp", "Assembly-CSharp-Editor"})
+        self.assertEqual(ws.reverse_closure("Assembly-CSharp"), {"Assembly-CSharp", "Assembly-CSharp-Editor"})
+        self.assertEqual(ws.reverse_closure("PkgB"), {"PkgB", "PkgA", "Assembly-CSharp", "Assembly-CSharp-Editor"})
+
+        slnx, active = ws.materialize_solution({"Assembly-CSharp"}, self.cache)
+        self.assertEqual(active, frozenset({"Assembly-CSharp"}))
+        # Shadow csproj must replace PkgA with DLL AND inject transitive PkgB DLL, while stripping <None>.
+        shadow_cs = slnx.parent / "Assembly-CSharp.csproj"
+        tree = ET.parse(shadow_cs)
+        strip = lambda t: t.split("}", 1)[-1]
+        proj_refs = [el.attrib["Include"] for el in tree.iter() if strip(el.tag) == "ProjectReference"]
+        dll_refs = {el.attrib["Include"] for el in tree.iter() if strip(el.tag) == "Reference"}
+        nones = [el for el in tree.iter() if strip(el.tag) == "None"]
+        compiles = [el.attrib["Include"] for el in tree.iter() if strip(el.tag) == "Compile"]
+
+        self.assertEqual(proj_refs, [])
+        self.assertEqual(dll_refs, {"PkgA", "PkgB"})
+        self.assertEqual(nones, [])
+        self.assertEqual(compiles, [str(self.rt_cs.resolve())])
+
+    def test_missing_or_stale_dll_falls_back_to_source(self):
+        # Remove PkgA.dll -> Assembly-CSharp must pull PkgA into active closure, while PkgB stays DLL!
+        (self.root / "Library/ScriptAssemblies/PkgA.dll").unlink()
+        ws = UnityWorkspace(self.root)
+        slnx, active = ws.materialize_solution({"Assembly-CSharp"}, self.cache)
+        self.assertEqual(active, frozenset({"Assembly-CSharp", "PkgA"}))
+
+        # Make Assembly-CSharp.dll older than Game.cs -> Assembly-CSharp-Editor must pull Assembly-CSharp!
+        (self.root / "Library/ScriptAssemblies/PkgA.dll").write_bytes(b"MZ")
+        old_ns = self.rt_cs.stat().st_mtime_ns - 10_000_000_000
+        os.utime(self.root / "Library/ScriptAssemblies/Assembly-CSharp.dll", ns=(old_ns, old_ns))
+        ws = UnityWorkspace(self.root)
+        _, active2 = ws.materialize_solution({"Assembly-CSharp-Editor"}, self.cache)
+        self.assertEqual(active2, frozenset({"Assembly-CSharp-Editor", "Assembly-CSharp"}))
+
+    def test_dirty_open_file_prevents_stale_dll_reuse(self):
+        ws = UnityWorkspace(self.root)
+        # Even though Assembly-CSharp.dll has newer mtime, marking Game.cs dirty forces source inclusion!
+        _, active = ws.materialize_solution(
+            {"Assembly-CSharp-Editor"}, self.cache, dirty_files={self.rt_cs.resolve()}
+        )
+        self.assertEqual(active, frozenset({"Assembly-CSharp-Editor", "Assembly-CSharp"}))
+
+    def test_auto_mode_switches_to_lazy_on_large_project(self):
+        ws = UnityWorkspace(self.root)
+        self.assertFalse(ws.should_defer_editable("auto"))
+        self.assertTrue(ws.should_defer_editable("lazy"))
+        self.assertEqual(
+            ws.choose_initial_active("lazy", open_files=[self.ed_cs]),
+            {"Assembly-CSharp-Editor"},
+        )
+        self.assertEqual(
+            ws.choose_initial_active("auto", open_files=[self.rt_cs]),
+            {"Assembly-CSharp", "Assembly-CSharp-Editor"},
+        )
+
+
+class Phase2ProtocolAndMetadataTests(unittest.TestCase):
+    def test_utf16_incremental_edits_with_chinese_and_emoji(self):
+        text = "// 中文🚀test\nvar x = Mathf.Clamp01(t);\n"
+        # "🚀" is 2 UTF-16 code units: "// "(3) + "中文"(2) + "🚀"(2) = UTF-16 col 7 -> "test"
+        updated = apply_content_changes(
+            text,
+            [
+                {
+                    "range": {
+                        "start": {"line": 0, "character": 7},
+                        "end": {"line": 0, "character": 11},
+                    },
+                    "text": "完成",
+                },
+                {
+                    "range": {
+                        "start": {"line": 1, "character": 17},
+                        "end": {"line": 1, "character": 18},
+                    },
+                    "text": "",
+                },
+            ],
+        )
+        self.assertEqual(updated, "// 中文🚀完成\nvar x = Mathf.Clap01(t);\n")
+
+    def test_document_store_lifecycle(self):
+        store = DocumentStore()
+        uri = "file:///tmp/Test.cs"
+        store.did_open({"textDocument": {"uri": uri, "languageId": "csharp", "version": 1, "text": "abc"}})
+        self.assertEqual(len(store.dirty_paths()), 0)
+        store.did_change({"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": "xyz"}]})
+        self.assertEqual(store.all_docs()[0].text, "xyz")
+        self.assertEqual(len(store.dirty_paths()), 1)
+        store.did_save({"textDocument": {"uri": uri}})
+        self.assertEqual(len(store.dirty_paths()), 0)
+        store.did_close({"textDocument": {"uri": uri}})
+        self.assertEqual(store.all_docs(), [])
+
+    def test_metadata_uri_extraction_and_filtering(self):
+        uri = "csharp:/tmp/Assembly-CSharp.csproj/decompiled/UnityEngine.Rendering.Universal.ScriptableRendererFeature.cs"
+        self.assertEqual(
+            extract_decompiled_type(uri),
+            "UnityEngine.Rendering.Universal.ScriptableRendererFeature",
+        )
+        self.assertIsNone(extract_decompiled_type("file:///tmp/Foo.cs"))
+        filtered = _filter_metadata_uris([{"uri": uri}, {"uri": "file:///tmp/Real.cs"}])
+        self.assertEqual(filtered, [{"uri": "file:///tmp/Real.cs"}])
+
+    def test_rpc_framing_roundtrip(self):
+        buf = io.BytesIO()
+        msg = {"jsonrpc": "2.0", "id": 1, "result": {"text": "中文🚀"}}
+        write_rpc_message(buf, msg)
+        buf.seek(0)
+        self.assertEqual(read_rpc_message(buf), msg)
+
+    def test_ecma335_reader_on_real_mmd4unity_dll_if_present(self):
+        dll = (
+            Path.home()
+            / "Documents/Unity/Project/MMD4Unity/Library/ScriptAssemblies/Unity.RenderPipelines.Universal.Runtime.dll"
+        )
+        if not dll.is_file():
+            self.skipTest("MMD4Unity ScriptAssemblies not present")
+        types = read_typedefs(dll)
+        self.assertIn("UnityEngine.Rendering.Universal.ScriptableRendererFeature", types)
+        idx = TypeIndex()
+        hit = idx.lookup(
+            "UnityEngine.Rendering.Universal.ScriptableRendererFeature+Nested",
+            {"Unity.RenderPipelines.Universal.Runtime": dll},
+        )
+        self.assertEqual(hit, {"Unity.RenderPipelines.Universal.Runtime"})
+
+
+if __name__ == "__main__":
+    unittest.main()
