@@ -18,7 +18,8 @@ LAUNCHER = Path(__file__).resolve().with_name("winc-unity-lsp")
 
 
 class LspClient:
-    def __init__(self, root: Path, mode: str) -> None:
+    def __init__(self, root: Path, mode: str, *, snippets=False) -> None:
+        self.snippets = snippets
         self.root = root.resolve()
         env = dict(os.environ, WINC_UNITY_LSP_MODE=mode)
         self.start = time.monotonic()
@@ -41,7 +42,7 @@ class LspClient:
                 workspace=dict(configuration=True, workspaceFolders=True),
                 textDocument=dict(
                     hover=dict(contentFormat=["markdown"]),
-                    completion={},
+                    completion=dict(completionItem=dict(snippetSupport=True)) if self.snippets else {},
                     diagnostic={},
                 ),
             ),
@@ -512,10 +513,10 @@ def scenario_typing_push_diag_and_completions(root: Path) -> None:
         res_ren, ms_ren = c.call("textDocument/completion", textDocument=d3, position=dict(line=40, character=15))
         assert res_ren["isIncomplete"] is False, res_ren["isIncomplete"]
         top_ren = sorted(res_ren["items"], key=lambda x: x["sortText"])
-        assert [top_ren[0]["label"], top_ren[1]["label"]] == ["renderer", "renderingData"], top_ren[:4]
-        assert top_ren[0]["labelDetails"]["description"] == "ScriptableRenderer"
-        assert top_ren[1]["labelDetails"]["description"] == "RenderingData"
-        print(f"  'ren' in MmdOutlineRendererFeature: #1 renderer, #2 renderingData w/ types ({ms_ren}ms)")
+        assert [top_ren[0]["label"], top_ren[1]["label"]] == ["renderingData", "renderer"], top_ren[:4]
+        assert top_ren[1]["labelDetails"]["description"] == "ScriptableRenderer"
+        assert top_ren[0]["labelDetails"]["description"] == "RenderingData"
+        print(f"  'ren' in MmdOutlineRendererFeature: #1 renderingData (recent reference), #2 renderer w/ types ({ms_ren}ms)")
 
         ins_rd = "\n".join(l3[:40] + ["            renderingData."] + l3[40:])
         c.notify("textDocument/didChange", textDocument=dict(**d3, version=3), contentChanges=[dict(text=ins_rd)])

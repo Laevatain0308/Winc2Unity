@@ -1,0 +1,375 @@
+=== before: 336 ===
+=== SOLO post-didChange latencies on MmdOutlineRendererFeature.cs ===
+  inlayHint                   :    85.9 ms (count=13)
+  semanticTokens/full         :    49.5 ms (count=dict)
+  semanticTokens/range        :     4.9 ms (count=dict)
+  codeLens                    :     3.8 ms (count=19)
+  documentSymbol              :    31.2 ms (count=21)
+  codeAction                  :   695.1 ms (count=2)
+  diagnostic                  :     0.9 ms (count=1)
+  completion (renderingData.) :   117.2 ms (count=12)
+
+=== CONCURRENT Winc-style burst right after didChange (`renderingData.`) ===
+  burst inlayHint             :    25.0 ms
+  burst semanticTokens/full   :    30.1 ms
+  burst codeLens              :    30.1 ms
+  burst documentSymbol        :    40.7 ms
+  burst codeAction            :   430.2 ms
+  burst completion            :   430.2 ms
+
+=== before: 342 ===
+
+=== Typed 'r' (242.4ms, isIncomplete=True, total=1337, winc_matched=1337) ===
+  Present probes: ['renderer', 'renderingData', 'return', 'ref', 'RenderPassEvent', 'RenderQueueRange', 'RenderingData', 'RenderGraph', 'RenderTexture', 'RenderTargetIdentifier', 'transparentPass', 'AddRenderPasses']
+  MISSING probes: ['readonly']
+  Winc top 12: [('renderer', 6, 4030, '0_renderer_rend'), ('renderingData', 6, 4030, '0_renderingdata'), ('ResolveEventHandler', 3, 4030, '2_resolveeventh'), ('Random', 7, 4030, '3_random_Random'), ('Range', 22, 4030, '3_range_Range'), ('RangeAttribute', 7, 4030, '3_rangeattribut'), ('RangeInt', 22, 4030, '3_rangeint_Rang'), ('RankException', 7, 4030, '3_rankexception'), ('RasterCommandBuffer', 7, 4030, '3_rastercommand'), ('RasterGraphContext', 22, 4030, '3_rastergraphco'), ('RasterState', 22, 4030, '3_rasterstate_R'), ('RawColorHistory', 7, 4030, '3_rawcolorhisto')]
+    rank(return): 149
+    rank(ref): 50
+    rank(RenderPassEvent): 101
+    rank(RenderingData): 89
+    rank(RenderQueueRange): 115
+
+=== Typed 're' (95.8ms, isIncomplete=True, total=1067, winc_matched=1067) ===
+  Present probes: ['renderer', 'renderingData', 'return', 'ref', 'RenderPassEvent', 'RenderQueueRange', 'RenderingData', 'RenderGraph', 'RenderTexture', 'RenderTargetIdentifier', 'transparentPass', 'AddRenderPasses']
+  MISSING probes: ['readonly']
+  Winc top 12: [('renderer', 6, 4053, '0_renderer_rend'), ('renderingData', 6, 4053, '0_renderingdata'), ('ResolveEventHandler', 3, 4053, '2_resolveeventh'), ('ReadOnlyMemory', 22, 4053, '3_readonlymemor'), ('ReadOnlySpan', 22, 4053, '3_readonlyspan_'), ('RealtimeGICPUUsage', 13, 4053, '3_realtimegicpu'), ('ReceiveGI', 13, 4053, '3_receivegi_Rec'), ('RecreatePipelineOnChangeAttribute', 7, 4053, '3_recreatepipel'), ('Rect', 22, 4053, '3_rect_Rect'), ('RectInt', 22, 4053, '3_rectint_RectI'), ('RectOffset', 7, 4053, '3_rectoffset_Re'), ('RectTransform', 7, 4053, '3_recttransform')]
+    rank(return): 113
+    rank(ref): 14
+    rank(RenderPassEvent): 65
+    rank(RenderingData): 53
+    rank(RenderQueueRange): 79
+
+=== Typed 'ren' (96.2ms, isIncomplete=False, total=539, winc_matched=539) ===
+  Present probes: ['renderer', 'renderingData', 'return', 'RenderPassEvent', 'RenderQueueRange', 'RenderingData', 'RenderGraph', 'RenderTexture', 'RenderTargetIdentifier', 'transparentPass', 'AddRenderPasses']
+  MISSING probes: ['ref', 'readonly']
+  Winc top 12: [('renderer', 6, 4079, '0_renderer_rend'), ('renderingData', 6, 4079, '0_renderingdata'), ('RenderBuffer', 22, 4079, '3_renderbuffer_'), ('RenderBufferLoadAction', 13, 4079, '3_renderbufferl'), ('RenderBufferStoreAction', 13, 4079, '3_renderbuffers'), ('Renderer2DData', 7, 4079, '3_renderer2ddat'), ('Renderer', 7, 4079, '3_renderer_Rend'), ('RendererExtensions', 7, 4079, '3_rendererexten'), ('RendererList', 22, 4079, '3_rendererlist_'), ('RendererListHandle', 22, 4079, '3_rendererlisth'), ('RendererListParams', 22, 4079, '3_rendererlistp'), ('RendererListStatus', 13, 4079, '3_rendererlists')]
+    rank(return): 146
+    rank(ref): None
+    rank(RenderPassEvent): 36
+    rank(RenderingData): 24
+    rank(RenderQueueRange): 50
+
+=== before: 322 ===
+36: 
+37:         public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData renderingData)
+38:         {
+39:             if (renderingData.cameraData.cameraType == CameraType.Reflection)
+40:                 return;
+41: 
+42:             opaquePass.Setup(settings.layerMask);
+43:             renderer.EnqueuePass(opaquePass);
+44: 
+45:             if (settings.renderTransparentOutlines)
+
+['r'] 246.3ms | isIncomplete=True | total=1337 | has_renderer=True | has_renderingData=True
+  top8: [('renderer', 'ScriptableRenderer', '0_renderer_r'), ('renderingData', 'RenderingData', '0_renderingd'), ('for', '', '1_for_for'), ('foreach', '', '1_foreach_fo'), ('forr', '', '1_forr_forr'), ('transparentPass', 'MmdOutlinePass', '1_transparen'), ('useIntermediateTextures', '', '1_useinterme'), ('AddRenderPasses', 'void', '2_addrenderp')]
+
+['re'] 96.6ms | isIncomplete=True | total=1067 | has_renderer=True | has_renderingData=True
+  top8: [('renderer', 'ScriptableRenderer', '0_renderer_r'), ('renderingData', 'RenderingData', '0_renderingd'), ('foreach', '', '1_foreach_fo'), ('transparentPass', 'MmdOutlinePass', '1_transparen'), ('useIntermediateTextures', '', '1_useinterme'), ('AddRenderPasses', 'void', '2_addrenderp'), ('AndroidJavaRunnable', '', '2_androidjav'), ('BaseRenderFunc', '', '2_baserender')]
+
+['ren'] 103.9ms | isIncomplete=False | total=539 | has_renderer=True | has_renderingData=True
+  top8: [('renderer', 'ScriptableRenderer', '0_renderer_r'), ('renderingData', 'RenderingData', '0_renderingd'), ('transparentPass', 'MmdOutlinePass', '1_transparen'), ('AddRenderPasses', 'void', '2_addrenderp'), ('BaseRenderFunc', '', '2_baserender'), ('CreateInstance', '', '2_createinst'), ('CreateInstance', '', '2_createinst'), ('ResolveEventHandler', '', '2_resolveeve')]
+
+['renderingData'] 108.0ms | isIncomplete=False | total=3 | has_renderer=False | has_renderingData=True
+  top8: [('renderingData', 'RenderingData', '0_renderingd'), ('RenderingData', '', '3_renderingd'), ('UniversalRenderingData', '', '3_universalr')]
+
+['renderingData.'] 56.3ms | isIncomplete=False | total=12 | has_renderer=False | has_renderingData=False
+  top8: [('cameraData', 'CameraData', '0_cameradata'), ('cullResults', 'ref CullingResults', '0_cullresult'), ('lightData', 'LightData', '0_lightdata_'), ('perObjectData', 'ref PerObjectData', '0_perobjectd'), ('postProcessingData', 'PostProcessingData', '0_postproces'), ('postProcessingEnabled', 'ref bool', '0_postproces'), ('shadowData', 'ShadowData', '0_shadowdata'), ('supportsDynamicBatching', 'ref bool', '0_supportsdy')]
+
+['renderingData.p'] 23.8ms | isIncomplete=False | total=12 | has_renderer=False | has_renderingData=False
+  top8: [('cameraData', 'CameraData', '0_cameradata'), ('cullResults', 'ref CullingResults', '0_cullresult'), ('lightData', 'LightData', '0_lightdata_'), ('perObjectData', 'ref PerObjectData', '0_perobjectd'), ('postProcessingData', 'PostProcessingData', '0_postproces'), ('postProcessingEnabled', 'ref bool', '0_postproces'), ('shadowData', 'ShadowData', '0_shadowdata'), ('supportsDynamicBatching', 'ref bool', '0_supportsdy')]
+
+['renderingData.pe'] 21.1ms | isIncomplete=False | total=12 | has_renderer=False | has_renderingData=False
+  top8: [('cameraData', 'CameraData', '0_cameradata'), ('cullResults', 'ref CullingResults', '0_cullresult'), ('lightData', 'LightData', '0_lightdata_'), ('perObjectData', 'ref PerObjectData', '0_perobjectd'), ('postProcessingData', 'PostProcessingData', '0_postproces'), ('postProcessingEnabled', 'ref bool', '0_postproces'), ('shadowData', 'ShadowData', '0_shadowdata'), ('supportsDynamicBatching', 'ref bool', '0_supportsdy')]
+
+['renderingData.per'] 20.6ms | isIncomplete=False | total=12 | has_renderer=False | has_renderingData=False
+  top8: [('cameraData', 'CameraData', '0_cameradata'), ('cullResults', 'ref CullingResults', '0_cullresult'), ('lightData', 'LightData', '0_lightdata_'), ('perObjectData', 'ref PerObjectData', '0_perobjectd'), ('postProcessingData', 'PostProcessingData', '0_postproces'), ('postProcessingEnabled', 'ref bool', '0_postproces'), ('shadowData', 'ShadowData', '0_shadowdata'), ('supportsDynamicBatching', 'ref bool', '0_supportsdy')]
+
+['renderingData.perObjectData'] 24.2ms | isIncomplete=False | total=12 | has_renderer=False | has_renderingData=False
+  top8: [('cameraData', 'CameraData', '0_cameradata'), ('cullResults', 'ref CullingResults', '0_cullresult'), ('lightData', 'LightData', '0_lightdata_'), ('perObjectData', 'ref PerObjectData', '0_perobjectd'), ('postProcessingData', 'PostProcessingData', '0_postproces'), ('postProcessingEnabled', 'ref bool', '0_postproces'), ('shadowData', 'ShadowData', '0_shadowdata'), ('supportsDynamicBatching', 'ref bool', '0_supportsdy')]
+
+['renderingData.perObjectData.'] 30.1ms | isIncomplete=False | total=19 | has_renderer=False | has_renderingData=False
+  top8: [('byte', '', '0_byte_byte'), ('char', '', '0_char_char'), ('decimal', '', '0_decimal_de'), ('double', '', '0_double_dou'), ('float', '', '0_float_floa'), ('int', '', '0_int_int'), ('long', '', '0_long_long'), ('sbyte', '', '0_sbyte_sbyt')]
+
+=== before: 326 ===
+renderingData.perObjectData. (170.3ms): total=19
+  CompareTo kind= 2 ld= None sort= 1_compareto_CompareTo
+  Equals kind= 2 ld= {'detail': '(object obj)', 'description': 'bool'} sort= 4_equals_Equals
+  GetHashCode kind= 2 ld= {'detail': '()', 'description': 'int'} sort= 4_gethashcode_GetHashCode
+  GetType kind= 2 ld= {'detail': '()', 'description': 'Type'} sort= 4_gettype_GetType
+  GetTypeCode kind= 2 ld= None sort= 1_gettypecode_GetTypeCode
+  HasFlag kind= 2 ld= None sort= 1_hasflag_HasFlag
+  ToString kind= 2 ld= {'detail': '()', 'description': 'string'} sort= 4_tostring_ToString
+  byte kind= 10 ld= None sort= 0_byte_byte
+  char kind= 10 ld= None sort= 0_char_char
+  decimal kind= 10 ld= None sort= 0_decimal_decimal
+  double kind= 10 ld= None sort= 0_double_double
+  float kind= 10 ld= None sort= 0_float_float
+  int kind= 10 ld= None sort= 0_int_int
+  long kind= 10 ld= None sort= 0_long_long
+  sbyte kind= 10 ld= None sort= 0_sbyte_sbyte
+  short kind= 10 ld= None sort= 0_short_short
+  uint kind= 10 ld= None sort= 0_uint_uint
+  ulong kind= 10 ld= None sort= 0_ulong_ulong
+  ushort kind= 10 ld= None sort= 0_ushort_ushort
+Item 'renderer': [{'label': 'renderer', 'kind': 6, 'sortText': '0_renderer_renderer', 'filterText': 'renderer', 'insertText': 'renderer', 'data': '<id>', 'labelDetails': {'description': 'ScriptableRenderer'}}]
+Item 'renderingData': [{'label': 'renderingData', 'kind': 6, 'sortText': '0_renderingdata_renderingData', 'filterText': 'renderingData', 'insertText': 'renderingData', 'data': '<id>', 'labelDetails': {'description': 'RenderingData'}}]
+Item 'Random': [{'label': 'Random', 'kind': 7, 'sortText': '3_random_Random', 'filterText': 'Random', 'insertText': 'Random', 'data': '<id>'}]
+Item 'RenderBuffer': [{'label': 'RenderBuffer', 'kind': 22, 'sortText': '3_renderbuffer_RenderBuffer', 'filterText': 'RenderBuffer', 'insertText': 'RenderBuffer', 'data': '<id>'}]
+
+=== before: 343 ===
+DIRECT csharp-ls (NO proxy): codeAction=817.3ms, completion fired 10ms later=804.8ms
+DIRECT csharp-ls WITH $/cancelRequest(codeAction): codeAction=33.0ms, completion=20.4ms
+DIRECT csharp-ls RAW on 'r' has return/ref/readonly/renderer/renderingData: {'return': True, 'ref': True, 'readonly': False, 'renderer': True, 'renderingData': True, 'RenderPassEvent': True}
+
+=== before: 337 ===
+=== ALL RenderingData fields (public & non-public) ===
+  FIELD  [public    ] cameraData                   : CameraData
+  FIELD  [internal  ] frameData                    : ContextContainer
+  FIELD  [public    ] lightData                    : LightData
+  FIELD  [public    ] postProcessingData           : PostProcessingData
+  FIELD  [public    ] shadowData                   : ShadowData
+=== ALL RenderingData properties/methods (public & non-public) ===
+  METHOD [internal          ] .ctor                        (ContextContainer) -> void
+  METHOD [public            ] get_cullResults              () -> ref CullingResults
+  METHOD [public            ] get_perObjectData            () -> ref PerObjectData
+  METHOD [public            ] get_postProcessingEnabled    () -> ref bool
+  METHOD [public            ] get_supportsDynamicBatching  () -> ref bool
+  METHOD [internal          ] get_universalRenderingData   () -> UniversalRenderingData
+
+=== ALL PerObjectData enum members ===
+  ENUM   None                         = 0
+  ENUM   LightProbe                   = 1
+  ENUM   ReflectionProbes             = 2
+  ENUM   LightProbeProxyVolume        = 4
+  ENUM   Lightmaps                    = 8
+  ENUM   LightData                    = 16
+  ENUM   MotionVectors                = 32
+  ENUM   LightIndices                 = 64
+  ENUM   ReflectionProbeData          = 128
+  ENUM   OcclusionProbe               = 256
+  ENUM   OcclusionProbeProxyVolume    = 512
+  ENUM   ShadowMask                   = 1024
+
+=== final: 336 ===
+=== SOLO post-didChange latencies on MmdOutlineRendererFeature.cs ===
+  inlayHint                   :    78.2 ms (count=13)
+  semanticTokens/full         :    56.8 ms (count=dict)
+  semanticTokens/range        :     5.1 ms (count=dict)
+  codeLens                    :     3.8 ms (count=19)
+  documentSymbol              :    31.8 ms (count=21)
+  codeAction                  :   954.2 ms (count=2)
+  diagnostic                  :     0.8 ms (count=1)
+  completion (renderingData.) :   110.7 ms (count=12)
+
+=== CONCURRENT Winc-style burst right after didChange (`renderingData.`) ===
+  burst inlayHint             :    24.1 ms
+  burst semanticTokens/full   :    29.1 ms
+  burst codeLens              :    29.1 ms
+  burst documentSymbol        :    37.5 ms
+  burst codeAction            :    37.5 ms
+  burst completion            :    37.5 ms
+
+=== final: 342 ===
+
+=== Typed 'r' (242.3ms, isIncomplete=True, total=1337, winc_matched=1337) ===
+  Present probes: ['renderer', 'renderingData', 'return', 'ref', 'RenderPassEvent', 'RenderQueueRange', 'RenderingData', 'RenderGraph', 'RenderTexture', 'RenderTargetIdentifier', 'transparentPass', 'AddRenderPasses']
+  MISSING probes: ['readonly']
+  Winc top 12: [('renderer', 6, 4030, '0\trenderer\trend'), ('renderingData', 6, 4030, '0\trenderingdata'), ('ResolveEventHandler', 3, 4030, '2\tresolveeventh'), ('ref', 14, 4030, '2.5\tref\tref'), ('return', 14, 4030, '2.5\treturn\tretu'), ('RasterGraphContext', 22, 4030, '2.6\trastergraph'), ('RendererListHandle', 22, 4030, '2.6\trendererlis'), ('RendererListParams', 22, 4030, '2.6\trendererlis'), ('RenderGraph', 7, 4030, '2.6\trendergraph'), ('RenderingData', 22, 4030, '2.6\trenderingda'), ('RenderingUtils', 7, 4030, '2.6\trenderingut'), ('RenderPassEvent', 13, 4030, '2.6\trenderpasse')]
+    rank(return): 5
+    rank(ref): 4
+    rank(RenderPassEvent): 12
+    rank(RenderingData): 10
+    rank(RenderQueueRange): 13
+
+=== Typed 're' (96.2ms, isIncomplete=True, total=1067, winc_matched=1067) ===
+  Present probes: ['renderer', 'renderingData', 'return', 'ref', 'RenderPassEvent', 'RenderQueueRange', 'RenderingData', 'RenderGraph', 'RenderTexture', 'RenderTargetIdentifier', 'transparentPass', 'AddRenderPasses']
+  MISSING probes: ['readonly']
+  Winc top 12: [('renderer', 6, 4053, '0\trenderer\trend'), ('renderingData', 6, 4053, '0\trenderingdata'), ('ResolveEventHandler', 3, 4053, '2\tresolveeventh'), ('ref', 14, 4053, '2.5\tref\tref'), ('return', 14, 4053, '2.5\treturn\tretu'), ('RendererListHandle', 22, 4053, '2.6\trendererlis'), ('RendererListParams', 22, 4053, '2.6\trendererlis'), ('RenderGraph', 7, 4053, '2.6\trendergraph'), ('RenderingData', 22, 4053, '2.6\trenderingda'), ('RenderingUtils', 7, 4053, '2.6\trenderingut'), ('RenderPassEvent', 13, 4053, '2.6\trenderpasse'), ('RenderQueueRange', 22, 4053, '2.6\trenderqueue')]
+    rank(return): 5
+    rank(ref): 4
+    rank(RenderPassEvent): 11
+    rank(RenderingData): 9
+    rank(RenderQueueRange): 12
+
+=== Typed 'ren' (96.5ms, isIncomplete=False, total=539, winc_matched=539) ===
+  Present probes: ['renderer', 'renderingData', 'return', 'RenderPassEvent', 'RenderQueueRange', 'RenderingData', 'RenderGraph', 'RenderTexture', 'RenderTargetIdentifier', 'transparentPass', 'AddRenderPasses']
+  MISSING probes: ['ref', 'readonly']
+  Winc top 12: [('renderer', 6, 4079, '0\trenderer\trend'), ('renderingData', 6, 4079, '0\trenderingdata'), ('return', 14, 4079, '2.5\treturn\tretu'), ('RendererListHandle', 22, 4079, '2.6\trendererlis'), ('RendererListParams', 22, 4079, '2.6\trendererlis'), ('RenderGraph', 7, 4079, '2.6\trendergraph'), ('RenderingData', 22, 4079, '2.6\trenderingda'), ('RenderingUtils', 7, 4079, '2.6\trenderingut'), ('RenderPassEvent', 13, 4079, '2.6\trenderpasse'), ('RenderQueueRange', 22, 4079, '2.6\trenderqueue'), ('RenderBuffer', 22, 4079, '3\trenderbuffer\t'), ('RenderBufferLoadAction', 13, 4079, '3\trenderbufferl')]
+    rank(return): 3
+    rank(ref): None
+    rank(RenderPassEvent): 9
+    rank(RenderingData): 7
+    rank(RenderQueueRange): 10
+
+=== final: 322 ===
+36: 
+37:         public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData renderingData)
+38:         {
+39:             if (renderingData.cameraData.cameraType == CameraType.Reflection)
+40:                 return;
+41: 
+42:             opaquePass.Setup(settings.layerMask);
+43:             renderer.EnqueuePass(opaquePass);
+44: 
+45:             if (settings.renderTransparentOutlines)
+
+['r'] 246.2ms | isIncomplete=True | total=1337 | has_renderer=True | has_renderingData=True
+  top8: [('renderer', 'ScriptableRenderer', '0\trenderer\tr'), ('renderingData', 'RenderingData', '0\trenderingd'), ('for', '', '1\tfor\tfor'), ('foreach', '', '1\tforeach\tfo'), ('forr', '', '1\tforr\tforr'), ('transparentPass', 'MmdOutlinePass', '1\ttransparen'), ('useIntermediateTextures', '', '1\tuseinterme'), ('AddRenderPasses', 'void', '2\taddrenderp')]
+
+['re'] 96.4ms | isIncomplete=True | total=1067 | has_renderer=True | has_renderingData=True
+  top8: [('renderer', 'ScriptableRenderer', '0\trenderer\tr'), ('renderingData', 'RenderingData', '0\trenderingd'), ('foreach', '', '1\tforeach\tfo'), ('transparentPass', 'MmdOutlinePass', '1\ttransparen'), ('useIntermediateTextures', '', '1\tuseinterme'), ('AddRenderPasses', 'void', '2\taddrenderp'), ('AndroidJavaRunnable', '', '2\tandroidjav'), ('BaseRenderFunc', '', '2\tbaserender')]
+
+['ren'] 96.5ms | isIncomplete=False | total=539 | has_renderer=True | has_renderingData=True
+  top8: [('renderer', 'ScriptableRenderer', '0\trenderer\tr'), ('renderingData', 'RenderingData', '0\trenderingd'), ('transparentPass', 'MmdOutlinePass', '1\ttransparen'), ('AddRenderPasses', 'void', '2\taddrenderp'), ('BaseRenderFunc', '', '2\tbaserender'), ('CreateInstance', '', '2\tcreateinst'), ('CreateInstance', '', '2\tcreateinst'), ('ResolveEventHandler', '', '2\tresolveeve')]
+
+['renderingData'] 102.5ms | isIncomplete=False | total=3 | has_renderer=False | has_renderingData=True
+  top8: [('renderingData', 'RenderingData', '0\trenderingd'), ('RenderingData', '', '2.6\trenderin'), ('UniversalRenderingData', '', '2.6\tuniversa')]
+
+['renderingData.'] 53.3ms | isIncomplete=False | total=12 | has_renderer=False | has_renderingData=False
+  top8: [('cameraData', 'CameraData', '0\tcameradata'), ('cullResults', 'ref CullingResults', '0\tcullresult'), ('lightData', 'LightData', '0\tlightdata\t'), ('perObjectData', 'ref PerObjectData', '0\tperobjectd'), ('postProcessingData', 'PostProcessingData', '0\tpostproces'), ('postProcessingEnabled', 'ref bool', '0\tpostproces'), ('shadowData', 'ShadowData', '0\tshadowdata'), ('supportsDynamicBatching', 'ref bool', '0\tsupportsdy')]
+
+['renderingData.p'] 22.3ms | isIncomplete=False | total=12 | has_renderer=False | has_renderingData=False
+  top8: [('cameraData', 'CameraData', '0\tcameradata'), ('cullResults', 'ref CullingResults', '0\tcullresult'), ('lightData', 'LightData', '0\tlightdata\t'), ('perObjectData', 'ref PerObjectData', '0\tperobjectd'), ('postProcessingData', 'PostProcessingData', '0\tpostproces'), ('postProcessingEnabled', 'ref bool', '0\tpostproces'), ('shadowData', 'ShadowData', '0\tshadowdata'), ('supportsDynamicBatching', 'ref bool', '0\tsupportsdy')]
+
+['renderingData.pe'] 20.0ms | isIncomplete=False | total=12 | has_renderer=False | has_renderingData=False
+  top8: [('cameraData', 'CameraData', '0\tcameradata'), ('cullResults', 'ref CullingResults', '0\tcullresult'), ('lightData', 'LightData', '0\tlightdata\t'), ('perObjectData', 'ref PerObjectData', '0\tperobjectd'), ('postProcessingData', 'PostProcessingData', '0\tpostproces'), ('postProcessingEnabled', 'ref bool', '0\tpostproces'), ('shadowData', 'ShadowData', '0\tshadowdata'), ('supportsDynamicBatching', 'ref bool', '0\tsupportsdy')]
+
+['renderingData.per'] 19.6ms | isIncomplete=False | total=12 | has_renderer=False | has_renderingData=False
+  top8: [('cameraData', 'CameraData', '0\tcameradata'), ('cullResults', 'ref CullingResults', '0\tcullresult'), ('lightData', 'LightData', '0\tlightdata\t'), ('perObjectData', 'ref PerObjectData', '0\tperobjectd'), ('postProcessingData', 'PostProcessingData', '0\tpostproces'), ('postProcessingEnabled', 'ref bool', '0\tpostproces'), ('shadowData', 'ShadowData', '0\tshadowdata'), ('supportsDynamicBatching', 'ref bool', '0\tsupportsdy')]
+
+['renderingData.perObjectData'] 23.2ms | isIncomplete=False | total=12 | has_renderer=False | has_renderingData=False
+  top8: [('cameraData', 'CameraData', '0\tcameradata'), ('cullResults', 'ref CullingResults', '0\tcullresult'), ('lightData', 'LightData', '0\tlightdata\t'), ('perObjectData', 'ref PerObjectData', '0\tperobjectd'), ('postProcessingData', 'PostProcessingData', '0\tpostproces'), ('postProcessingEnabled', 'ref bool', '0\tpostproces'), ('shadowData', 'ShadowData', '0\tshadowdata'), ('supportsDynamicBatching', 'ref bool', '0\tsupportsdy')]
+
+['renderingData.perObjectData.'] 28.7ms | isIncomplete=False | total=19 | has_renderer=False | has_renderingData=False
+  top8: [('CompareTo', '', '1\tcompareto\t'), ('GetTypeCode', '', '1\tgettypecod'), ('HasFlag', '', '1\thasflag\tHa'), ('Equals', 'bool', '4\tequals\tEqu'), ('GetHashCode', 'int', '4\tgethashcod'), ('GetType', 'Type', '4\tgettype\tGe'), ('ToString', 'string', '4\ttostring\tT'), ('byte', '', '5\tbyte\tbyte')]
+
+=== final: 326 ===
+renderingData.perObjectData. (173.6ms): total=19
+  CompareTo kind= 2 ld= None sort= 1	compareto	CompareTo
+  Equals kind= 2 ld= {'detail': '(object obj)', 'description': 'bool'} sort= 4	equals	Equals
+  GetHashCode kind= 2 ld= {'detail': '()', 'description': 'int'} sort= 4	gethashcode	GetHashCode
+  GetType kind= 2 ld= {'detail': '()', 'description': 'Type'} sort= 4	gettype	GetType
+  GetTypeCode kind= 2 ld= None sort= 1	gettypecode	GetTypeCode
+  HasFlag kind= 2 ld= None sort= 1	hasflag	HasFlag
+  ToString kind= 2 ld= {'detail': '()', 'description': 'string'} sort= 4	tostring	ToString
+  byte kind= 10 ld= None sort= 5	byte	byte
+  char kind= 10 ld= None sort= 5	char	char
+  decimal kind= 10 ld= None sort= 5	decimal	decimal
+  double kind= 10 ld= None sort= 5	double	double
+  float kind= 10 ld= None sort= 5	float	float
+  int kind= 10 ld= None sort= 5	int	int
+  long kind= 10 ld= None sort= 5	long	long
+  sbyte kind= 10 ld= None sort= 5	sbyte	sbyte
+  short kind= 10 ld= None sort= 5	short	short
+  uint kind= 10 ld= None sort= 5	uint	uint
+  ulong kind= 10 ld= None sort= 5	ulong	ulong
+  ushort kind= 10 ld= None sort= 5	ushort	ushort
+Item 'renderer': [{'label': 'renderer', 'kind': 6, 'sortText': '0\trenderer\trenderer', 'filterText': 'renderer', 'insertText': 'renderer', 'data': '<id>', 'labelDetails': {'description': 'ScriptableRenderer'}}]
+Item 'renderingData': [{'label': 'renderingData', 'kind': 6, 'sortText': '0\trenderingdata\trenderingData', 'filterText': 'renderingData', 'insertText': 'renderingData', 'data': '<id>', 'labelDetails': {'description': 'RenderingData'}}]
+Item 'Random': [{'label': 'Random', 'kind': 7, 'sortText': '3\trandom\tRandom', 'filterText': 'Random', 'insertText': 'Random', 'data': '<id>'}]
+Item 'RenderBuffer': [{'label': 'RenderBuffer', 'kind': 22, 'sortText': '3\trenderbuffer\tRenderBuffer', 'filterText': 'RenderBuffer', 'insertText': 'RenderBuffer', 'data': '<id>'}]
+
+=== final: 343 ===
+DIRECT csharp-ls (NO proxy): codeAction=843.0ms, completion fired 10ms later=832.7ms
+DIRECT csharp-ls WITH $/cancelRequest(codeAction): codeAction=32.8ms, completion=20.3ms
+DIRECT csharp-ls RAW on 'r' has return/ref/readonly/renderer/renderingData: {'return': True, 'ref': True, 'readonly': False, 'renderer': True, 'renderingData': True, 'RenderPassEvent': True}
+
+=== final: 337 ===
+=== ALL RenderingData fields (public & non-public) ===
+  FIELD  [public    ] cameraData                   : CameraData
+  FIELD  [internal  ] frameData                    : ContextContainer
+  FIELD  [public    ] lightData                    : LightData
+  FIELD  [public    ] postProcessingData           : PostProcessingData
+  FIELD  [public    ] shadowData                   : ShadowData
+=== ALL RenderingData properties/methods (public & non-public) ===
+  METHOD [internal          ] .ctor                        (ContextContainer) -> void
+  METHOD [public            ] get_cullResults              () -> ref CullingResults
+  METHOD [public            ] get_perObjectData            () -> ref PerObjectData
+  METHOD [public            ] get_postProcessingEnabled    () -> ref bool
+  METHOD [public            ] get_supportsDynamicBatching  () -> ref bool
+  METHOD [internal          ] get_universalRenderingData   () -> UniversalRenderingData
+
+=== ALL PerObjectData enum members ===
+  ENUM   None                         = 0
+  ENUM   LightProbe                   = 1
+  ENUM   ReflectionProbes             = 2
+  ENUM   LightProbeProxyVolume        = 4
+  ENUM   Lightmaps                    = 8
+  ENUM   LightData                    = 16
+  ENUM   MotionVectors                = 32
+  ENUM   LightIndices                 = 64
+  ENUM   ReflectionProbeData          = 128
+  ENUM   OcclusionProbe               = 256
+  ENUM   OcclusionProbeProxyVolume    = 512
+  ENUM   ShadowMask                   = 1024
+
+=== final: priority ===
+2 completion 5.0 codeAction 41.9 error -32800 actions 0
+None completion 7.9 codeAction 35.2 error -32800 actions 0
+2 completion 2.4 codeAction 13.1 error -32800 actions 0
+None completion 3.9 codeAction 23.9 error -32800 actions 0
+2 completion 2.2 codeAction 27.3 error -32800 actions 0
+None completion 13.7 codeAction 27.8 error -32800 actions 0
+1 completion 2.0 codeAction 420.9 error None actions 2
+
+=== final: benchmark ===
+First correct hover (s) 2.232
+Candidates 56 definition [{'uri': 'file://~/Documents/Unity/Project/MMD4Unity/Assets/MMD/Runtime/Assets/VmdAsset.cs', 'range': {'start': {'line': 66, 'character': 22}, 'end': {'line': 66, 'character': 27}}}] references 6
+Tree RSS (MiB) 446.3 (Python=60.3|csharp-ls=386.0)
+method, first_ms, warm_median_ms, warm_max_ms, warm_count
+textDocument/hover 1711.29 0.43 0.92 10
+textDocument/completion 119.76 2.15 4.98 10
+textDocument/definition 9.22 0.33 0.37 10
+textDocument/references 177.51 1.62 2.19 10
+textDocument/diagnostic 56.16 22.05 33.28 11
+
+=== final: verify ===
+
+=== Scenario 1: auto mode — 37 Assets diagnostics + URP on-demand F12 ===
+  First hover: 2.047s | Mathf.Clamp01 F12 safe=[] (423.3ms)
+  Cross-asm Curve refs: 6 (174.4ms)
+  All 37 Assets files diagnostics: 0 errors | RSS=474.5 MiB (Python=57.9|csharp-ls=416.5)
+  URP hover via precompiled DLL: OK (39.3ms)
+  URP F12 on-demand promotion: ScriptableRendererFeature.cs (2509.2ms) | RSS=417.8 MiB (Python=48.4|csharp-ls=369.5)
+
+=== Scenario 2: lazy mode (Runtime -> Editor) — unsaved Chinese+Emoji edit across swap ===
+  Lazy 1-proj first hover: 1.987s | RSS=380.3 MiB (Python=57.3|csharp-ls=323.0)
+  Lazy cross-asm Curve refs promoted Editor: 6 refs (2077.0ms)
+  Unsaved Chinese+Emoji edit preserved after swap: CS0117 intact (1.2ms)
+  UTF-16 recovery edit after swap: 0 errors (47.4ms)
+
+=== Scenario 3: lazy mode (Editor -> Runtime) — stale DLL guard + cross-asm refs ===
+  Editor-first hover on VmdAsset: 2.288s
+  Editor -> Runtime F12 on VmdAsset: VmdAsset.cs (0.4ms)
+  Editor -> Runtime Shift+F12 on VmdAsset: 28 refs (Runtime+Editor) (119.8ms)
+  Constructor Shift+F12 on `new Curve`: 4 refs (6.5ms)
+
+=== Scenario 4: auto mode — direct didOpen on Library/PackageCache file ===
+  PackageCache didOpen auto-promotion + hover: OK (total 2429.0ms, hover 2428.8ms)
+
+=== Scenario 5: auto mode — workspace/didChangeWatchedFiles auto-sync ===
+  Project reload on watched .csproj change: OK (total 2082.6ms, hover 2082.5ms)
+
+=== Scenario 6: auto mode — Hover enhancement across 7 target symbols + lifecycle ===
+  Mathf.Clamp01: OK (first=1580.2ms, warm_med=0.4ms)
+  Curve: OK (first=40.8ms, warm_med=0.3ms)
+  MmdOutlineRendererFeature: OK (first=1.4ms, warm_med=0.3ms)
+  ScriptableRendererFeature (unpromoted DLL): OK (first=1.5ms, warm_med=0.3ms)
+  EnqueuePass (unpromoted DLL): OK (first=10.0ms, warm_med=0.4ms)
+  CameraType.Reflection: OK (first=2.7ms, warm_med=0.3ms)
+  Mathf.Clamp: OK (first=52.8ms, warm_med=0.4ms)
+  MonoBehaviour.LateUpdate (lifecycle): OK (first=1.9ms, warm_med=0.2ms)
+
+=== Scenario 7: auto mode — fast push diagnostics + Rider-grade completions ===
+  Member 'Mathf.' completion: 116.2ms, isIncomplete=False, count=56
+  Auto-using 'StringBuil' -> StringBuilder (System.Text): 99.7ms (resolve 0.1ms)
+  Auto-using 'SRF' -> ScriptableRendererFeature (UnityEngine.Rendering.Universal): 52.5ms (resolve 0.1ms)
+  Unity lifecycle 'void Awa' -> Awake snippet: 29.1ms
+  Relevance rank 'tr' (transform < TrackedReference): OK (65.9ms)
+  'ren' in MmdOutlineRendererFeature: #1 renderer, #2 renderingData w/ types (96.0ms)
+  'renderingData.' order & types (cameraData..supportsDynamicBatching > Equals..ToString): OK (39.4ms)
+  Chained 'renderingData.cameraData.' types: OK (24.5ms)
+
+ALL PHASE 2 SCENARIOS PASSED!
+

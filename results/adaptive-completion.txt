@@ -1,0 +1,8 @@
+v2 RPC 286.4 ms, first five: ['renderingData', 'renderer', 'transparentPass', 'AddRenderPasses', 'BaseRenderFunc']
+v4 RPC 1.7 ms, first five: ['cameraData', 'cullResults', 'lightData', 'perObjectData', 'postProcessingData']
+v9 RPC 5.3 ms, first five: ['CompareTo', 'GetTypeCode', 'HasFlag', 'Equals', 'GetHashCode']
+Enum: {'range': {'start': {'line': 41, 'character': 12}, 'end': {'line': 41, 'character': 40}}, 'newText': 'if ((renderingData.perObjectData & global::UnityEngine.Rendering.PerObjectData.LightData) != 0)\n{\n    $0\n}'}
+v11 RPC 0.9 ms, first five: ['perObjectData', 'cameraData', 'cullResults', 'lightData', 'postProcessingData']
+v13 RPC 1.1 ms, first five: ['CompareTo', 'GetTypeCode', 'TryFormat', 'Equals', 'GetHashCode']
+Boolean: {'range': {'start': {'line': 41, 'character': 12}, 'end': {'line': 41, 'character': 48}}, 'newText': 'if (renderingData.postProcessingEnabled)\n{\n    $0\n}'}
+PASS

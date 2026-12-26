@@ -75,3 +75,52 @@ MMD4Unity 的 Editor 视图共 92 个 `.csproj`、**4,916** 个 `.cs` 文件，�
 - 对未在 `Assets/` 或 `Library/PackageCache/` 的引擎核心 DLL（如 `UnityEngine.CoreModule`）不生成本地源码链接，仅提供版本感知的 `ScriptReference` 链接；若未来有需要可再按需扩展。
 - 从用户代码对引擎/包符号执行查找引用时，默认保证覆盖全部可编辑用户程序集，不主动展开全部 90 个第三方包以控制内存上限。
 - 诊断在 `auto`/`lazy` 模式下热中位数比 `full` 略多约 4 ms（21.5 ms vs 17.6 ms），人眼不可感知，但后续若引入自有轻量分析宿主可进一步压低。
+
+## 第 42 行补全回放与修复（2026-12-26）
+
+使用 Antigravity 对话 93a489d9-7768-4864-8951-4353b4e8bad1 中的六段原始 Python 脚本，在修改前（528384a）和修改后分别运行。目标是 MMD4Unity 的 MmdOutlineRendererFeature.cs，在内存中插入第 42 行。见[前后记录和附加验证](results/completion_replay.txt)。记录里将用户主目录缩写为 ~，省略候选的随机 data 标识。原脚本留在本机 .local/replay/，从仓库根执行时设置 PYTHONPATH 为仓库根。
+
+| 原脚本 | 验证对象 | 修复前 | 修复后 |
+|---|---|---:|---:|
+| 336 | 编辑后并发请求，读到补全结果 | 430.2 ms | 37.5 ms |
+| 322 | 单独请求 renderingData. | 56.3 ms | 53.3 ms |
+| 322 | 单独请求 renderingData.perObjectData. | 30.1 ms | 28.7 ms |
+| 326 / 322 | 19 项中 7 个实例方法的排序位置 | 13–19 | 1–7 |
+| 342 | 输入 r / re / ren，return 的模拟名次 | 149 / 113 / 146 | 5 / 5 / 3 |
+| 342 | 同样三个前缀，RenderingData 的模拟名次 | 89 / 53 / 24 | 10 / 9 / 7 |
+| 342 | 同样三个前缀，RenderPassEvent 的模拟名次 | 101 / 65 / 36 | 12 / 11 / 9 |
+
+- 336 按发送顺序等待请求并计时，数字是这一批操作的完成上界。单独的未标记 codeAction 因等待停键，从 695.1 ms 增至 954.2 ms，均返回 2 项。343 直连 csharp-ls 绕过代理，最终一轮不取消与主动取消时分别为 832.7 和 20.3 ms。另用 priority.py 在停键 450 ms 后发起代码操作，10 ms 后请求补全并在接收线程计时。六次后台或未标记操作均收到取消，热补全为 2.2–13.7 ms，显式手动操作返回 2 项。
+- Winc 0.3.1030 的自动与手动操作均可能缺少 triggerKind，且同位置缓存空结果。明确自动的请求在编辑后 400 ms 内返回空列表；未标记请求延后至停键，期间如有更新或补全会被取消，手动操作也可能受此影响。明确手动的请求直接转发。单独的修复计算没有加速。
+- 337 检查真实 Unity 程序集。数值强转保留在成员列表末尾。文件内类型按标识符做启发式加权。Winc 先按匹配强度再按 sortText 排序，只提升关键字仍会让 ren 对应的 return 落在第 143 位。因此拥挤列表对共享前两个字符的关键字缩写追加搜索别名，保持原始插入内容。readonly 在直连结果中也不存在，没有虚构候选。
+- 此处验证的是 LSP、元数据和 Winc 排序模拟。没有重新测量 GUI 帧时间。首次输入 r 为 246.2 ms，自动补全还受 Winc 客户端的 120 ms 防抖影响。回归通过 25 项单测、benchmark.py 及 verify_phase2.py 全部七个场景。
+
+### 上下文补全与选择记忆
+
+- 点号增量编辑时预取一次 Roslyn 成员列表，仅在相同文档、版本、位置、触发字符、服务实例下复用。下一次编辑会取消尚未认领的请求。编辑后推送诊断从 60 ms 调整到 320 ms，保存仍立即调度。
+- 会话级选择记忆、局部引用和简单赋值类型重排不依赖外部模型或持久化数据库。方法调用、变量、条件、循环、Unity 日志与枚举模板需要客户端声明 snippetSupport。
+- 见[界面实测与覆盖边界](results/gui-completion-replay.md)和[增量回放脚本](verify_completion.py)。上一轮的首选顺序只代表当时会话，不能作为固定规则。
+
+### 连续输入竞争与防抖优化（不修改 Winc 本体）
+
+通过对 Winc 0.3.1030 真实会话时序（`events.log`）与源码（`completion.rs`、`semantic.rs`、`files.rs`）对齐分析，定位并修复了五个真实并发瓶颈：
+
+1. **原子保存误触发整进程重启**：macOS 下 Winc 原子保存会经 `files.rs` 上报 `FileChangeType.Created (1)`，原 `proxy.py` 对所有 `.cs` 的 `type in (1, 3)` 直接 `_reload_from_disk()`，导致每次停顿 1 s 自动保存后重启冷 `csharp-ls`。现改为仅对未追踪的新 `.cs` 或磁盘已不存在的删除事件重载，并跳过已打开文档的冗余文件监听通知。
+2. **多字符合批 `didChange` 绕过预取 & 成员预取跨前缀复用**：真实 Winc 将快速连击合批进单次 `didChange`（`len(changes) >= 2`，每项单字符插入）。现支持连续单字符合批提取；成员访问（`.` / `.p`）立即启动预取并按 `(uri, line, dot_col, receiver)` 在 `.p` → `.pe` → `.per` 期间复用，不再中途反复取消重算（若原始响应含 `textEdit` 或报错则自动回退实时查询）。
+3. **补全优先调度（避让装饰性请求）**：Winc 在编辑后 +70 ms 即发出 `semanticTokens/range`（早于 +120 ms 的 `completion` 50 ms），随后紧接 `semanticTokens/full`（+180 ms）、`documentSymbol`（+240 ms）、`inlayHint`（+300 ms）。代理现于编辑静默窗（220 ms）或补全/预取在途期间暂存这些装饰性请求，补全返回后立即统一放行（客户端取消的直接本地回 `-32800`），避免抢占 `csharp-ls` 且不触发 Winc `lsp_semantic_failed` 退避。
+4. **`completionItem/resolve` 有界 LRU 缓存（128 项，随 generation 清空）**：消除 Winc 弹窗高亮 resolve 后、按 Tab 接受瞬间再次 resolve 同一候选项造成的 30–50 ms 阻塞。
+5. **加载后静默预热 `CompletionService`**：`Finished loading solution` 后在诊断工作线程触发一次可被用户输入即时抢占取消的补全预热。
+
+在 `MMD4Unity` 上复现真实 Winc 并发流量（`python3 benchmark_typing.py "$HOME/Documents/Unity/Project/MMD4Unity" --rounds 8 --winc-contention`，详见[竞争回放数据](results/winc-contention-replay.txt)）：
+
+| 场景（含 120 ms Winc 客户端防抖） | 优化前（Codex 中段） | 优化后（当前 `proxy.py`） |
+|---|---:|---:|
+| 保存后合批 `ren` 首次 / RPC | 2,001.7 ms / 1,875.5 ms | **209.6 ms / 81.4 ms** |
+| 保存后合批 `ren` 热态中位数 / RPC | 159.2 ms / 30.7 ms | **134.3 ms / 4.4 ms** |
+| 合批 `renderingData.per` 首次 / RPC | 157.9 ms / 27.7 ms | **132.3 ms / 2.1 ms** |
+| 合批 `renderingData.per` 热态 / RPC | 133.6 ms / 3.8 ms | **130.7 ms / 0.9 ms** |
+| 合批 `perObjectData.hasf` 热态 / RPC | 130.8 ms / 0.9 ms | **130.1 ms / 0.8 ms** |
+| Tab 重复 `completionItem/resolve` | 33.4 ms → 12.2 ms | **43.2 ms → 0.1 ms** |
+
+- 边界：Winc 0.3.1030 的 `DEBOUNCE = 120 ms` 在 `completion.rs` 中写死（仅 `Ctrl+Space` 手动触发或弹窗已打开后的 `isIncomplete: false` 本地过滤可跳过）；在不改 Winc 本体的前提下，后端 RPC 已被压至 **0.8–4.4 ms**（总耗时逼近 120 ms 理论下限），但仍不可能凭代理层压低到本机 Rider 的 75 ms 以下。
+- 回归：37 项单测全部通过（51 ms），`verify_completion.py` 与 `verify_phase2.py` 7/7 场景全通过，`MmdOutlineRendererFeature.cs` 校验与原件一致（`3f2ff1ba4df01919fc6826479cc7b628ca3fa75d`）。

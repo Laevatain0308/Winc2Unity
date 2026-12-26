@@ -1,0 +1,29 @@
+# Winc 0.3.1030 Real-Traffic Contention Replay (MMD4Unity)
+
+Command:
+  python3 benchmark_typing.py "$HOME/Documents/Unity/Project/MMD4Unity" --rounds 8 --winc-contention
+
+Simulated Winc 0.3.1030 traffic (matching live `.local/events.log`):
+  - Auto-save `textDocument/didSave` + `workspace/didChangeWatchedFiles` (`FileChangeType.Created = 1` from macOS atomic rename)
+  - Batched multi-char `textDocument/didChange` (`r` + `en`, `.p` + `er`, `.h` + `as` + `f`)
+  - `textDocument/semanticTokens/range` fired at +70 ms (50 ms before `textDocument/completion` at +120 ms)
+  - Duplicate `completionItem/resolve` on Tab acceptance
+
+## Before (Codex pre-fix `clean-v1`)
+post-save ren (batched)            first=2001.7 ms (RPC 1875.5)  warm RPC median= 30.7 ms  last edit to reply median= 159.2 ms max= 164.0 ms
+renderingData.per (batched)        first= 157.9 ms (RPC  27.7)  warm RPC median=  3.8 ms  last edit to reply median= 133.6 ms max= 134.3 ms
+perObjectData.hasf (batched)       first= 135.4 ms (RPC   5.3)  warm RPC median=  0.9 ms  last edit to reply median= 130.8 ms max= 131.2 ms
+completionItem/resolve duplicate: 1st=33.4 ms -> 2nd(Tab)=12.2 ms
+
+## After (Current `proxy.py`)
+post-save ren (batched)            first= 209.6 ms (RPC  81.4)  warm RPC median=  4.4 ms  last edit to reply median= 134.3 ms max= 142.1 ms
+renderingData.per (batched)        first= 132.3 ms (RPC   2.1)  warm RPC median=  0.9 ms  last edit to reply median= 130.7 ms max= 131.5 ms
+perObjectData.hasf (batched)       first= 133.9 ms (RPC   3.8)  warm RPC median=  0.8 ms  last edit to reply median= 130.1 ms max= 132.3 ms
+completionItem/resolve duplicate: 1st=43.2 ms -> 2nd(Tab)=0.1 ms
+
+## Quiet Channel (`benchmark_typing.py --rounds 8`)
+ren                                first= 215.1 ms  warm RPC median=   5.0 ms  last edit to reply median= 130.1 ms max= 138.2 ms
+renderingData.                     first= 127.0 ms  warm RPC median=   1.1 ms  last edit to reply median= 126.2 ms max= 126.8 ms
+renderingData.per                  first= 125.7 ms  warm RPC median=   1.1 ms  last edit to reply median= 125.9 ms max= 128.5 ms
+renderingData.perObjectData.       first= 130.7 ms  warm RPC median=   1.4 ms  last edit to reply median= 126.3 ms max= 128.9 ms
+renderingData.perObjectData.hasf   first= 126.9 ms  warm RPC median=   0.8 ms  last edit to reply median= 125.8 ms max= 127.4 ms
