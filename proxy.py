@@ -1,7 +1,8 @@
 """Non-blocking on-demand LSP orchestrator for Unity projects backed by csharp-ls."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import itertools
 import json
@@ -12,6 +13,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from typing import Any, Callable
 from urllib.parse import unquote, urlparse
 
@@ -21,6 +23,19 @@ from metadata import TypeIndex, extract_decompiled_type
 from workspace import UnityWorkspace
 
 _WATCHED_EXTS = (".csproj", ".sln", ".slnx")
+_ACTION_QUIET_S = 0.4
+_DECOR_QUIET_S = 0.22
+_PREFETCH_DELAY_S = 0.032
+_DECOR_METHODS = frozenset(
+    {
+        "textDocument/semanticTokens/range",
+        "textDocument/semanticTokens/full",
+        "textDocument/semanticTokens/full/delta",
+        "textDocument/inlayHint",
+        "textDocument/documentSymbol",
+        "textDocument/foldingRange",
+    }
+)
 _CROSS_ASM_METHODS = frozenset(
     {
         "textDocument/references",
@@ -36,7 +51,7 @@ _DEF_METHODS = frozenset(
         "textDocument/implementation",
     }
 )
-_DIAG_DEBOUNCE_S = 0.06
+_DIAG_DEBOUNCE_S = 0.32  # Let the client’s 120 ms completion debounce finish first.
 
 
 def uri_to_path(uri: str) -> Path | None:
@@ -444,6 +459,79 @@ def _filter_metadata_uris(result: Any) -> Any:
     return result
 
 
+@dataclass
+class Prefetch:
+    key: tuple[str, int, int, int, int]
+    child: ChildServer
+    rid: int
+    future: Future
+    member_key: tuple[str, int, int, str] | None = None
+
+
+def _extract_typing_batch(changes: list[dict[str, Any]]) -> tuple[int, int, str] | None:
+    """Return (line, final_col, inserted_text) for contiguous single-char typing batches."""
+    if not changes or len(changes) > 8:
+        return None
+    line: int | None = None
+    expected_col: int | None = None
+    chars: list[str] = []
+    for change in changes:
+        span = change.get("range")
+        ch = change.get("text", "")
+        if not span or span.get("start") != span.get("end") or len(ch) != 1:
+            return None
+        if ch != "." and not (ch.isascii() and (ch.isalnum() or ch == "_")):
+            return None
+        start = span["start"]
+        cur_line = int(start["line"])
+        cur_col = int(start["character"])
+        if line is None:
+            line = cur_line
+            expected_col = cur_col + 1
+        else:
+            if cur_line != line or cur_col != expected_col:
+                return None
+            expected_col += 1
+        chars.append(ch)
+    assert line is not None and expected_col is not None
+    return line, expected_col, "".join(chars)
+
+
+def _member_access_context(
+    doc_uri: str, doc_text: str, line: int, col: int
+) -> tuple[tuple[str, int, int, str], str] | None:
+    """If (line, col) is at `receiver.[ident]` end, return ((uri, line, dot_col, before_ident), ident)."""
+    rows = doc_text.splitlines()
+    if not 0 <= line < len(rows):
+        return None
+    row = rows[line]
+    end = _utf16_offset_to_index(row, col)
+    if end < len(row) and (row[end].isalnum() or row[end] == "_"):
+        return None
+    left = row[:end]
+    if "//" in left or '"' in left or "/*" in left:
+        return None
+    start = end
+    while start > 0 and (row[start - 1].isalnum() or row[start - 1] == "_"):
+        start -= 1
+    before_ident = row[:start]
+    if not before_ident.endswith(".") or len(before_ident) < 2:
+        return None
+    prev_ch = before_ident[-2]
+    if not (prev_ch.isalnum() or prev_ch in "_)]"):
+        return None
+    dot_col = len(before_ident.encode("utf-16-le")) // 2
+    return (doc_uri, line, dot_col, before_ident), row[start:end]
+
+
+def _raw_items_have_text_edit(resp: dict[str, Any]) -> bool:
+    result = resp.get("result")
+    items = result.get("items") if isinstance(result, dict) else result
+    if not isinstance(items, list):
+        return False
+    return any(isinstance(it, dict) and it.get("textEdit") is not None for it in items)
+
+
 class UnityLspProxy:
     """Non-blocking stdio LSP proxy with DLL reuse, on-demand promotion, hover & completion."""
 
@@ -491,10 +579,26 @@ class UnityLspProxy:
         self._diag_timers: dict[str, threading.Timer] = {}
         self._inflight_diag: dict[str, tuple[ChildServer, int]] = {}
         self._warmed_indexes = False
+        self._prefetched: Prefetch | None = None
+        self._completion_due: tuple[float, tuple, ChildServer, tuple[str, int, int, str] | None] | None = None
+        self._local_filter: tuple[str, int, int] | None = None
+        self._active_completions = 0
 
         # Active client_id -> (child, child_req_id) for instant $/cancelRequest forwarding
         self._inflight_lock = threading.Lock()
         self._inflight: dict[Any, tuple[ChildServer, int]] = {}
+        self._background_actions: set[Any] = set()  # protected by _inflight_lock
+        self._warmup_req: tuple[ChildServer, int] | None = None  # protected by _inflight_lock
+        self._warmed_gen = 0
+        # Only the dispatcher mutates deferred requests and their deadlines.
+        self._deferred_actions: dict[Any, dict] = {}
+        self._actions_after = 0.0
+        self._deferred_decor: dict[Any, tuple[str, Any]] = {}
+        self._decor_after = 0.0
+
+        # Bounded LRU cache for completionItem/resolve to avoid duplicate Tab-accept stalls.
+        self._resolve_lock = threading.Lock()
+        self._resolve_cache: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
 
         self._init_params: dict[str, Any] = {}
         self._cached_config: dict[str, Any] = {}
@@ -622,13 +726,54 @@ class UnityLspProxy:
                 }
             )
 
+    def _cancel_warmup(self) -> None:
+        with self._inflight_lock:
+            active, self._warmup_req = self._warmup_req, None
+        if active is not None:
+            active[0].notify("$/cancelRequest", {"id": active[1]})
+
+    def _run_completion_warmup(self, uri: str, expected_gen: int) -> None:
+        if self._shutdown_requested or self.generation != expected_gen:
+            return
+        if time.monotonic() < self._decor_after or self._active_completions > 0:
+            return
+        child = self.child
+        if child is None or not child._loaded:
+            return
+        ev = threading.Event()
+
+        def _done(_r: dict[str, Any]) -> None:
+            with self._inflight_lock:
+                cur = self._warmup_req
+                if cur is not None and cur[0] is child:
+                    self._warmup_req = None
+            ev.set()
+
+        req_id = child.call_async(
+            "textDocument/completion",
+            {
+                "textDocument": {"uri": uri},
+                "position": {"line": 0, "character": 0},
+                "context": {"triggerKind": 1},
+            },
+            _done,
+        )
+        with self._inflight_lock:
+            if not ev.is_set():
+                self._warmup_req = (child, req_id)
+        ev.wait(10.0)
+
     def _on_solution_loaded(self) -> None:
         """Schedule initial diagnostics for open docs and warm completion indexes off critical path."""
-        for doc in self.docs.all_docs():
+        docs = self.docs.all_docs()
+        for doc in docs:
             self._schedule_diagnostics(doc.uri, delay_s=0.02)
         if not self._warmed_indexes:
             self._warmed_indexes = True
             self._diag_pool.submit(self.completion_enhancer.warm_indexes)
+        if docs and self._warmed_gen != self.generation:
+            self._warmed_gen = self.generation
+            self._diag_pool.submit(self._run_completion_warmup, docs[0].uri, self.generation)
 
     def _handle_child_message(self, child: ChildServer, msg: dict[str, Any]) -> None:
         if child is not self.child and self.child is not None:
@@ -709,6 +854,8 @@ class UnityLspProxy:
         self, target_active: set[str], replay_docs: bool
     ) -> dict[str, Any]:
         with self._swap_lock:
+            self._cancel_warmup()
+            self._preempt_actions()
             self._cancel_all_diag_timers()
             dirty = self.docs.dirty_paths()
             slnx, final_active = self.workspace.materialize_solution(
@@ -720,6 +867,8 @@ class UnityLspProxy:
                 old_child.stop()
 
             self.generation += 1
+            with self._resolve_lock:
+                self._resolve_cache.clear()
             self.hover_enhancer.invalidate_generation()
             self.slnx_path = slnx
             self.active_projects = set(final_active)
@@ -876,8 +1025,57 @@ class UnityLspProxy:
                 if entry is not None:
                     child, child_req_id = entry
                     child.notify("$/cancelRequest", {"id": child_req_id})
+                else:
+                    self._incoming.put(msg)  # May still be queued or deferred.
                 continue
+            if msg.get("method") in ("textDocument/didChange", "textDocument/completion"):
+                # The dispatcher may be waiting on a synchronous navigation request.
+                self._cancel_warmup()
+                self._cancel_running_actions()
             self._incoming.put(msg)
+
+    def _cancel_running_actions(self) -> None:
+        with self._inflight_lock:
+            active = [self._inflight[i] for i in self._background_actions]
+            self._background_actions.clear()
+        for child, child_id in active:
+            child.notify("$/cancelRequest", {"id": child_id})
+
+    def _preempt_actions(self) -> None:
+        # Also catch actions dispatched after the reader enqueued this message.
+        self._cancel_running_actions()
+        for i in list(self._deferred_actions):
+            self._cancel_deferred(i)
+
+    def _cancel_deferred(self, req_id: Any) -> bool:
+        if self._deferred_actions.pop(req_id, None) is not None:
+            self._send_reply(req_id, {"error": {"code": -32800, "message": "Code action cancelled"}})
+            return True
+        if self._deferred_decor.pop(req_id, None) is not None:
+            self._send_reply(req_id, {"error": {"code": -32800, "message": "Request cancelled"}})
+            return True
+        return False
+
+    def _flush_actions(self) -> None:
+        for i, params in self._deferred_actions.items():
+            self._forward_async(i, "textDocument/codeAction", params, background_action=True)
+        self._deferred_actions.clear()
+
+    def _flush_decor(self) -> None:
+        if not self._deferred_decor:
+            return
+        pending = list(self._deferred_decor.items())
+        self._deferred_decor.clear()
+        for req_id, (method, params) in pending:
+            self._forward_async(req_id, method, params)
+
+    def _completion_busy(self) -> bool:
+        if self._active_completions > 0 or self._completion_due is not None:
+            return True
+        return self._prefetched is not None and not self._prefetched.future.done()
+
+    def _should_defer_decor(self, now: float) -> bool:
+        return now < self._decor_after or self._completion_busy()
 
     def _forward_async(
         self,
@@ -885,6 +1083,8 @@ class UnityLspProxy:
         method: str,
         params: Any,
         transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        *,
+        background_action: bool = False,
     ) -> None:
         """Forward a request to child non-blockingly and run optional transform on worker pool."""
         child = self.child
@@ -895,8 +1095,13 @@ class UnityLspProxy:
             )
             return
 
+        finished = False
+
         def _on_done(resp: dict[str, Any]) -> None:
+            nonlocal finished
             with self._inflight_lock:
+                finished = True
+                self._background_actions.discard(req_id)
                 self._inflight.pop(req_id, None)
             if transform is None:
                 self._send_reply(req_id, resp)
@@ -913,30 +1118,144 @@ class UnityLspProxy:
 
         child_req_id = child.call_async(method, params, _on_done)
         with self._inflight_lock:
-            self._inflight[req_id] = (child, child_req_id)
+            if not finished:  # A closed or very fast child can reply inline.
+                self._inflight[req_id] = (child, child_req_id)
+                if background_action:
+                    self._background_actions.add(req_id)
 
     def run(self) -> None:
         reader = threading.Thread(target=self._client_reader_loop, daemon=True)
         reader.start()
         try:
             while True:
-                timeout = 0.08 if self._deferred_initialized else None
+                # Prefer already queued edits/cancellations over speculative work.
+                now = time.monotonic()
+                deadlines = []
+                if self._completion_due:
+                    deadlines.append(self._completion_due[0])
+                if self._deferred_decor and not self._completion_busy():
+                    deadlines.append(self._decor_after)
+                if self._deferred_actions:
+                    deadlines.append(self._actions_after)
+                if self._deferred_initialized:
+                    deadlines.append(now + 0.08)
+                timeout = max(0.0, min(deadlines) - now) if deadlines else None
                 try:
                     msg = self._incoming.get(timeout=timeout)
                 except queue.Empty:
-                    self._finish_deferred_initialized()
+                    now = time.monotonic()
+                    if self._completion_due and self._completion_due[0] <= now:
+                        self._start_prefetch()
+                    elif self._deferred_decor and not self._should_defer_decor(now):
+                        self._flush_decor()
+                    elif self._deferred_actions and self._actions_after <= now:
+                        self._flush_actions()
+                    else:
+                        self._finish_deferred_initialized()
                     continue
                 if msg is None:
                     break
+                if msg.get("_internal") == "completion_done":
+                    self._active_completions = max(0, self._active_completions - 1)
+                    if not self._completion_busy():
+                        self._decor_after = min(self._decor_after, time.monotonic())
+                        self._flush_decor()
+                    continue
                 self._dispatch_client_message(msg)
                 if self._shutdown_requested and msg.get("method") == "exit":
                     break
         finally:
+            self._cancel_warmup()
             self._cancel_all_diag_timers()
             self._pool.shutdown(wait=False)
             self._diag_pool.shutdown(wait=False)
             if self.child is not None:
                 self.child.stop(already_shutdown=self._shutdown_requested)
+
+    def _discard_prefetch(self) -> None:
+        self._completion_due = None
+        pending, self._prefetched = self._prefetched, None
+        if pending and not pending.future.done():
+            pending.child.notify("$/cancelRequest", {"id": pending.rid})
+
+    def _plan_completion(self, doc: OpenDoc, changes: list[dict]) -> None:
+        """Use part of Winc's 120 ms delay. Start member prefetch immediately and keep across typing."""
+        if not self.completion_enhancer.snippets or not self.child:
+            self._discard_prefetch()
+            return
+        batch = _extract_typing_batch(changes)
+        if batch is None:
+            self._discard_prefetch()
+            return
+        line, col, inserted = batch
+        mctx = _member_access_context(doc.uri, doc.text, line, col)
+        if mctx is not None:
+            member_key, ident_tail = mctx
+            dot_col = member_key[2]
+            # Keep an existing in-flight or completed prefetch for the SAME receiver across `.p` -> `.per`!
+            cur = self._prefetched
+            if (
+                cur is not None
+                and cur.member_key == member_key
+                and cur.child is self.child
+                and not (cur.future.done() and "error" in cur.future.result())
+            ):
+                self._completion_due = None
+                return
+            self._discard_prefetch()
+            # Once the editor already owns this receiver's member list, it filters locally at 0 ms.
+            if ident_tail and self._local_filter == (doc.uri, line, dot_col):
+                return
+            trigger = 2 if not ident_tail and inserted.endswith(".") else 1
+            self._completion_due = (
+                time.monotonic(),
+                (doc.uri, doc.version, line, col, trigger),
+                self.child,
+                member_key,
+            )
+            self._start_prefetch()
+            return
+
+        self._discard_prefetch()
+        if "." in inserted:
+            return
+        rows = doc.text.splitlines()
+        if not 0 <= line < len(rows):
+            return
+        row = rows[line]
+        end = _utf16_offset_to_index(row, col)
+        if end < len(row) and (row[end].isalnum() or row[end] == "_"):
+            return
+        left = row[:end]
+        if "//" in left or '"' in left or "/*" in left:
+            return
+        start = end
+        while start > 0 and (row[start - 1].isalnum() or row[start - 1] == "_"):
+            start -= 1
+        if left[:start].strip() or end - start not in (2, 3):
+            return
+        self._completion_due = (
+            time.monotonic() + _PREFETCH_DELAY_S,
+            (doc.uri, doc.version, line, col, 1),
+            self.child,
+            None,
+        )
+
+    def _start_prefetch(self) -> None:
+        if self._completion_due is None:
+            return
+        _, key, child, member_key = self._completion_due
+        self._completion_due = None
+        uri, version, line, col, trigger = key
+        if child is not self.child or self.docs.version(uri) != version:
+            return
+        context: dict[str, Any] = {"triggerKind": trigger}
+        if trigger == 2:
+            context["triggerCharacter"] = "."
+        params = dict(textDocument=dict(uri=uri), position=dict(line=line, character=col), context=context)
+        future: Future = Future()
+        rid = child.call_async("textDocument/completion", params, future.set_result)
+        self._prefetched = Prefetch(key, child, rid, future, member_key=member_key)
 
     def _dispatch_client_message(self, msg: dict[str, Any]) -> None:
         method = msg.get("method", "")
@@ -944,8 +1263,34 @@ class UnityLspProxy:
         req_id = msg.get("id")
         is_request = "id" in msg
 
+        if method == "$/cancelRequest":
+            target = (params or {}).get("id")
+            if not self._cancel_deferred(target):
+                with self._inflight_lock:
+                    active = self._inflight.get(target)
+                if active:
+                    active[0].notify(method, {"id": active[1]})
+            return
+        if method in ("textDocument/didChange", "textDocument/completion",
+                      "textDocument/didClose", "shutdown"):
+            self._cancel_warmup()
+            self._preempt_actions()
+        if method == "textDocument/didChange":
+            now = time.monotonic()
+            self._actions_after = now + _ACTION_QUIET_S
+            self._decor_after = now + _DECOR_QUIET_S
+
+        if method in ("textDocument/didOpen", "textDocument/didClose",
+                      "workspace/didChangeWatchedFiles", "shutdown"):
+            self._discard_prefetch()
+            self._local_filter = None
+            if method == "shutdown":
+                for rid in list(self._deferred_decor):
+                    self._cancel_deferred(rid)
         if method == "initialize":
             self._init_params = params or {}
+            completion = self._init_params.get("capabilities", {}).get("textDocument", {}).get("completion") or {}
+            self.completion_enhancer.snippets = bool(completion.get("completionItem", {}).get("snippetSupport"))
             initial = self.workspace.choose_initial_active(self.mode)
             resp = self._materialize_and_start_child(initial, replay_docs=False)
             if self._push_diag_enabled and isinstance(resp.get("result"), dict):
@@ -1004,7 +1349,19 @@ class UnityLspProxy:
             doc = self.docs.did_change(params or {})
             self.child.notify(method, params)
             if doc is not None:
+                self.completion_enhancer.history.observe(doc.uri, doc.version, doc.text)
                 self._schedule_diagnostics(doc.uri, delay_s=_DIAG_DEBOUNCE_S)
+                changes = params.get("contentChanges") or []
+                if self.completion_enhancer.snippets:
+                    # Winc refreshes light bulbs on diagnostics. Keep these off the
+                    # backend during the next short pause, preserving explicit actions.
+                    self._actions_after = time.monotonic() + 0.8
+                batch = _extract_typing_batch(changes)
+                if batch is None or "." in batch[2]:
+                    self._local_filter = None
+                self._plan_completion(doc, changes)
+            else:
+                self._discard_prefetch()
             return
 
         if method == "textDocument/didSave":
@@ -1018,6 +1375,8 @@ class UnityLspProxy:
             uri = self.docs.did_close(params or {})
             self.child.notify(method, params)
             if uri:
+                self.completion_enhancer.history.close(uri)
+                self.completion_enhancer.forget_document(uri)
                 self._diag_gen.pop(uri, None)
                 self._cancel_diag_for_uri(uri)
                 if self._push_diag_enabled:
@@ -1033,22 +1392,44 @@ class UnityLspProxy:
         if method == "workspace/didChangeWatchedFiles":
             changes = (params or {}).get("changes") or []
             needs_reload = False
+            forwarded_changes: list[dict[str, Any]] = []
             for ch in changes:
                 uri = ch.get("uri", "")
                 low = uri.lower()
+                ctype = ch.get("type")
                 if low.endswith(_WATCHED_EXTS):
                     needs_reload = True
                     break
-                if low.endswith(".cs") and ch.get("type") in (1, 3):
-                    needs_reload = True
-                    break
+                if low.endswith(".cs"):
+                    p = uri_to_path(uri)
+                    if ctype == 1:
+                        # Winc atomic save (write temp + rename) reports Created (1) on existing files.
+                        if p is None or not self.workspace.projects_for_file(p):
+                            needs_reload = True
+                            break
+                        if self.docs.version(uri) is not None:
+                            continue
+                        forwarded_changes.append(dict(ch, type=2))
+                        continue
+                    if ctype == 3:
+                        if p is not None and not p.exists():
+                            needs_reload = True
+                            break
+                        if self.docs.version(uri) is not None:
+                            continue
+                        forwarded_changes.append(dict(ch, type=2))
+                        continue
+                    if ctype == 2 and self.docs.version(uri) is not None:
+                        continue
+                forwarded_changes.append(ch)
             if needs_reload:
                 try:
                     self._reload_from_disk()
                 except Exception:
                     self.child.notify(method, params)
                 return
-            self.child.notify(method, params)
+            if forwarded_changes:
+                self.child.notify(method, {"changes": forwarded_changes})
             return
 
         if not is_request:
@@ -1056,6 +1437,26 @@ class UnityLspProxy:
             return
 
         # --- Non-blocking request handling ---
+        if method == "textDocument/codeAction" and isinstance(params, dict):
+            trigger = (params.get("context") or {}).get("triggerKind")
+            if trigger != 1 and time.monotonic() < self._actions_after:
+                if trigger == 2:
+                    self._send_reply(req_id, {"result": []})
+                else:
+                    # Winc 0.3.1030 omits triggerKind even for Cmd+. and caches [].
+                    # Forward after quiet time unless another edit/completion supersedes it.
+                    self._deferred_actions[req_id] = params
+                return
+            self._forward_async(req_id, method, params, background_action=trigger != 1)
+            return
+
+        if method in _DECOR_METHODS:
+            if self._should_defer_decor(time.monotonic()):
+                self._deferred_decor[req_id] = (method, params)
+                return
+            self._forward_async(req_id, method, params)
+            return
+
         if method == "textDocument/completion" and isinstance(params, dict):
             td_uri = (params.get("textDocument") or {}).get("uri", "")
             pos_param = params.get("position") or {}
@@ -1076,7 +1477,77 @@ class UnityLspProxy:
                     return dict(resp, result=enhanced)
                 return resp
 
-            self._forward_async(req_id, method, params, transform=_enhance_completion)
+            def _notify_completion_done() -> None:
+                self._incoming.put({"_internal": "completion_done"})
+
+            self._completion_due = None
+            pending = self._prefetched
+            ctx = params.get("context") or {}
+            trigger = ctx.get("triggerKind", 1)
+            mctx = _member_access_context(td_uri, doc_text, line, char) if doc_text else None
+            if trigger == 2 and ctx.get("triggerCharacter") == ".":
+                self._local_filter = (td_uri, line, char)
+            elif mctx is not None:
+                self._local_filter = (td_uri, line, mctx[0][2])
+
+            exact_match = (
+                pending is not None
+                and pending.key == (td_uri, doc_ver, line, char, trigger)
+                and pending.child is self.child
+                and ctx.get("triggerCharacter") == ("." if trigger == 2 else None)
+            )
+            member_match = (
+                not exact_match
+                and pending is not None
+                and pending.member_key is not None
+                and mctx is not None
+                and pending.member_key == mctx[0]
+                and pending.child is self.child
+            )
+            if (exact_match or member_match) and not (
+                pending.future.done() and "error" in pending.future.result()
+            ):
+                self._prefetched = None
+                self._active_completions += 1
+                child, rid, future = pending.child, pending.rid, pending.future
+                with self._inflight_lock:
+                    self._inflight[req_id] = (child, rid)
+
+                def finish_prefetch(done: Future) -> None:
+                    with self._inflight_lock:
+                        self._inflight.pop(req_id, None)
+                    raw_resp = done.result()
+                    if member_match and (
+                        "error" in raw_resp or _raw_items_have_text_edit(raw_resp)
+                    ):
+                        # Rare fallback: raw member items had custom textEdit or error; re-query live.
+                        try:
+                            live_resp = child.call(method, params, timeout=10.0)
+                            out_resp = _enhance_completion(live_resp)
+                        except Exception:
+                            out_resp = raw_resp
+                        self._send_reply(req_id, out_resp)
+                        _notify_completion_done()
+                        return
+                    try:
+                        out_resp = _enhance_completion(raw_resp)
+                    except Exception:
+                        out_resp = raw_resp
+                    self._send_reply(req_id, out_resp)
+                    _notify_completion_done()
+
+                future.add_done_callback(lambda done: self._pool.submit(finish_prefetch, done))
+                return
+            self._discard_prefetch()
+            self._active_completions += 1
+
+            def _enhance_and_notify(resp: dict[str, Any]) -> dict[str, Any]:
+                try:
+                    return _enhance_completion(resp)
+                finally:
+                    _notify_completion_done()
+
+            self._forward_async(req_id, method, params, transform=_enhance_and_notify)
             return
 
         if method == "completionItem/resolve" and isinstance(params, dict):
@@ -1085,13 +1556,28 @@ class UnityLspProxy:
                 # Synthetic Unity lifecycle or auto-using item is already fully resolved!
                 self._send_reply(req_id, {"result": params})
                 return
+            cache_key: tuple[int, str] | None = None
+            if isinstance(data, str) and data:
+                cache_key = (self.generation, data)
+            if cache_key is not None:
+                with self._resolve_lock:
+                    cached = self._resolve_cache.get(cache_key)
+                    if cached is not None:
+                        self._resolve_cache.move_to_end(cache_key)
+                if cached is not None:
+                    self._send_reply(req_id, {"result": cached})
+                    return
 
             def _clean_resolve(resp: dict[str, Any]) -> dict[str, Any]:
                 if "result" in resp and resp["result"]:
-                    return dict(
-                        resp,
-                        result=self.completion_enhancer.enhance_resolved_item(resp["result"]),
-                    )
+                    enhanced = self.completion_enhancer.enhance_resolved_item(resp["result"])
+                    if cache_key is not None and isinstance(enhanced, dict):
+                        with self._resolve_lock:
+                            self._resolve_cache[cache_key] = enhanced
+                            self._resolve_cache.move_to_end(cache_key)
+                            if len(self._resolve_cache) > 128:
+                                self._resolve_cache.popitem(last=False)
+                    return dict(resp, result=enhanced)
                 return resp
 
             self._forward_async(req_id, method, params, transform=_clean_resolve)

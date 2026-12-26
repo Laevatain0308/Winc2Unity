@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
 from completion import CompletionEnhancer, _camel_match_score, _compute_using_insertion
@@ -21,6 +22,7 @@ from hover import (
 from metadata import TypeIndex, extract_decompiled_type, read_single_type_metadata, read_typedefs
 from proxy import (
     DocumentStore,
+    UnityLspProxy,
     _filter_metadata_uris,
     apply_content_changes,
     read_rpc_message,
@@ -476,6 +478,276 @@ class Phase2ProtocolAndMetadataTests(unittest.TestCase):
         self.assertEqual(ordered, ["cameraData", "cullResults", "Equals", "ToString"])
         eq = next(x for x in res_mem["items"] if x["label"] == "Equals")
         self.assertEqual(eq["labelDetails"], {"detail": "(object obj)", "description": "bool"})
+
+
+class TypingTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        (root / "Assets").mkdir()
+        _write_csproj(root / "Assembly-CSharp.csproj", compiles=["Assets/A.cs"])
+        (root / f"{root.name}.slnx").write_text('<Solution><Project Path="Assembly-CSharp.csproj"/></Solution>')
+        self.proxy = UnityLspProxy(root, root / "server", root / "cache", in_stream=io.BytesIO(), out_stream=io.BytesIO())
+        self.addCleanup(self.proxy._pool.shutdown)
+        self.addCleanup(self.proxy._diag_pool.shutdown)
+        self.child = self.proxy.child = Mock()
+        self.child.call_async.side_effect = range(100, 120)
+        self.reply = self.proxy._send_reply = Mock()
+        self.dispatch = self.proxy._dispatch_client_message
+
+    def action(self, i, trigger=None):
+        context = {} if trigger is None else {"triggerKind": trigger}
+        self.dispatch({"method": "textDocument/codeAction", "id": i, "params": {"context": context}})
+
+    def test_preempt_by_child_id_but_preserve_manual_and_other_requests(self):
+        self.action(1, 1)
+        self.action(2)
+        self.action(3, 2)
+        self.dispatch({"method": "textDocument/documentSymbol", "id": 4, "params": {}})
+        self.dispatch({"method": "textDocument/completion", "id": 5, "params": {}})
+        cancelled = [c.args[1]["id"] for c in self.child.notify.call_args_list if c.args[0] == "$/cancelRequest"]
+        self.assertCountEqual(cancelled, [101, 102])
+        self.child.call_async.call_args_list[1].args[2]({"error": {"code": -32800}})
+        self.assertNotIn(2, self.proxy._inflight)
+        self.reply.assert_called_once_with(2, {"error": {"code": -32800}})
+
+    def test_quiet_period_and_client_cancel(self):
+        with patch("proxy.time.monotonic", return_value=1.0) as now:
+            self.action(1, 2)
+            self.dispatch({"method": "textDocument/didChange", "params": {}})
+            self.child.notify.assert_any_call("$/cancelRequest", {"id": 100})
+            now.return_value = 1.25
+            self.action(2, 2)
+            self.reply.assert_called_once_with(2, {"result": []})
+            self.action(3)
+            self.action(4)
+            self.dispatch({"method": "$/cancelRequest", "params": {"id": 3}})
+            self.assertEqual(list(self.proxy._deferred_actions), [4])
+            self.action(5, 1)
+            self.assertEqual(self.child.call_async.call_count, 2)
+            now.return_value = 1.41
+            self.proxy._flush_actions()
+            self.action(6, 2)
+            self.assertEqual(self.child.call_async.call_count, 4)
+            self.assertEqual(self.proxy._background_actions, {4, 6})
+
+    def test_inline_response_does_not_leave_stale_cancellation(self):
+        def immediate(method, params, callback):
+            callback({"result": []})
+            return 101
+        self.child.call_async.side_effect = immediate
+        self.action(1)
+        self.proxy._preempt_actions()
+        self.child.notify.assert_not_called()
+        self.assertFalse(self.proxy._inflight)
+
+    def test_history_local_filter_and_merged_trigger(self):
+        hist = self.proxy.completion_enhancer.history
+        hist.enabled = True
+        items = [dict(label="perObjectData", kind=10)]
+        def offer(ver, scope="T"):
+            return hist.offer("uri", ver, 0, "data.", "", "", ("member", scope), items)
+        self.assertIsNone(offer(1))
+        hist.observe("uri", 2, "data.per")
+        hist.observe("uri", 3, "data.perObjectData.")
+        self.assertEqual(offer(4), "perObjectData")
+        self.assertIsNone(offer(5, "Other"))
+        hist.close("uri")
+        hist.observe("uri", 6, "data.perObjectData")
+        self.assertIsNone(offer(7, "Other"))
+
+    def test_history_does_not_learn_single_keys_or_unrelated_edits(self):
+        hist = self.proxy.completion_enhancer.history
+        hist.enabled = True
+        def offer(v):
+            return hist.offer("uri", v, 0, "a.", "", "", ("member", "T"), [dict(label="abc", kind=5)])
+        offer(1)
+        for i, text in enumerate(["a.a", "a.ab", "a.abc"], 2):
+            hist.observe("uri", i, text)
+        self.assertIsNone(offer(5))
+        hist.observe("uri", 6, "b.abc")
+        self.assertIsNone(offer(7))
+
+    def test_recent_and_expected_type(self):
+        items = [dict(label=n, kind=6) for n in ("apple", "apricot")]
+        src = "void F(string apple, int apricot) {\n    Use(apricot);\n"
+        self.assertEqual(self.ranked(src + "ap", items)[0]["label"], "apricot")
+        self.assertEqual(self.ranked(src + "string fruit = ap", items)[0]["label"], "apple")
+
+    def test_snippet_guards(self):
+        from completion_context import call_snippet
+        for left, right in [("onClick += obj.", ""), ("obj.", "()"), ("nameof(", ")")]:
+            item = dict(label="Run", kind=2)
+            call_snippet(item, left, right)
+            self.assertNotIn("insertText", item)
+        server = dict(label="Run", kind=2, textEdit={"newText": "Run()"})
+        call_snippet(server, "obj.", "")
+        self.assertNotIn("insertText", server)
+        item = dict(label="Run", kind=2, labelDetails=dict(detail="()"))
+        call_snippet(item, "obj.", "")
+        self.assertEqual(item["insertText"], "Run()$0")
+
+    def test_postfix_scope_and_collisions(self):
+        self.proxy.completion_enhancer.snippets = True
+        src = "class C {\nvoid F(bool ready, int[] values) {\n"
+        placeholder = dict(label="if", kind=10, insertText="if")
+        results = self.ranked(src + "    ready.", [placeholder])
+        self.assertEqual(sum(i["label"] == "if" for i in results), 1)
+        block = next(i["textEdit"] for i in results if i["label"] == "if")
+        self.assertEqual(block["range"]["start"], dict(line=2, character=4))
+        self.assertIn("if (ready)", block["newText"])
+        self.assertIn("foreach", [i["label"] for i in self.ranked(src + "values.", [dict(label="Length", kind=10)])])
+        self.assertEqual(len(self.ranked(src + "var r = ready.", [placeholder])), 1)
+        existing = dict(placeholder, textEdit={"newText": "already expanded"})
+        self.assertIn(existing["textEdit"], [i.get("textEdit") for i in self.ranked(src + "ready.", [existing])])
+
+    def start_dot(self):
+        self.proxy.completion_enhancer.snippets = True
+        self.proxy.docs.did_open(dict(textDocument=dict(uri="u", version=1, text="foo")))
+        pos = dict(line=0, character=3)
+        self.dispatch(dict(method="textDocument/didChange", params=dict(
+            textDocument=dict(uri="u", version=2), contentChanges=[dict(range=dict(start=pos, end=pos), text=".")])))
+        return self.child.call_async.call_args.args
+
+    def test_prefetch_reuses_exact_result(self):
+        method, params, callback = self.start_dot()
+        callback(dict(result=[dict(label="Bar", kind=5)]))
+        self.dispatch(dict(id=1, method=method, params=params))
+        self.proxy._pool.shutdown()
+        self.assertEqual(self.child.call_async.call_count, 1)
+        self.assertEqual(self.reply.call_args.args[1]["result"]["items"][0]["label"], "Bar")
+
+    def test_prefetch_cancel_on_edit(self):
+        self.start_dot()
+        self.dispatch(dict(method="textDocument/didChange", params=dict(
+            textDocument=dict(uri="u", version=3), contentChanges=[dict(text="foo.b")])))
+        self.child.notify.assert_any_call("$/cancelRequest", {"id": 100})
+        self.assertIsNone(self.proxy._prefetched)
+
+    def test_member_prefetch_survives_batched_typing_and_reuses_result(self):
+        self.proxy.completion_enhancer.snippets = True
+        self.proxy.docs.did_open(dict(textDocument=dict(uri="u", version=1, text="            renderingData")))
+        # Winc batches '.' and 'p' into a single didChange, then 'e' and 'r' into the next.
+        self.dispatch(dict(method="textDocument/didChange", params=dict(
+            textDocument=dict(uri="u", version=2),
+            contentChanges=[
+                dict(range=dict(start=dict(line=0, character=25), end=dict(line=0, character=25)), text="."),
+                dict(range=dict(start=dict(line=0, character=26), end=dict(line=0, character=26)), text="p"),
+            ],
+        )))
+        self.assertEqual(self.child.call_async.call_count, 1)
+        callback = self.child.call_async.call_args.args[2]
+        self.dispatch(dict(method="textDocument/didChange", params=dict(
+            textDocument=dict(uri="u", version=3),
+            contentChanges=[
+                dict(range=dict(start=dict(line=0, character=27), end=dict(line=0, character=27)), text="e"),
+                dict(range=dict(start=dict(line=0, character=28), end=dict(line=0, character=28)), text="r"),
+            ],
+        )))
+        # Must NOT cancel or re-fire Roslyn while typing member prefix on same receiver!
+        self.assertEqual(self.child.call_async.call_count, 1)
+        cancelled = [c for c in self.child.notify.call_args_list if c.args[0] == "$/cancelRequest"]
+        self.assertEqual(cancelled, [])
+        callback(dict(result=[dict(label="perObjectData", kind=10)]))
+        self.dispatch(dict(id=7, method="textDocument/completion", params=dict(
+            textDocument=dict(uri="u"), position=dict(line=0, character=29), context=dict(triggerKind=1),
+        )))
+        self.proxy._pool.shutdown()
+        self.assertEqual(self.child.call_async.call_count, 1)
+        self.assertEqual(self.reply.call_args.args[1]["result"]["items"][0]["label"], "perObjectData")
+
+    def test_global_batched_typing_plans_prefetch(self):
+        self.proxy.completion_enhancer.snippets = True
+        self.proxy.docs.did_open(dict(textDocument=dict(uri="u", version=1, text="            r")))
+        self.dispatch(dict(method="textDocument/didChange", params=dict(
+            textDocument=dict(uri="u", version=2),
+            contentChanges=[
+                dict(range=dict(start=dict(line=0, character=13), end=dict(line=0, character=13)), text="e"),
+                dict(range=dict(start=dict(line=0, character=14), end=dict(line=0, character=14)), text="n"),
+            ],
+        )))
+        self.assertIsNotNone(self.proxy._completion_due)
+        self.assertEqual(self.proxy._completion_due[1], ("u", 2, 0, 15, 1))
+        self.proxy._start_prefetch()
+        self.assertEqual(self.child.call_async.call_count, 1)
+        self.assertEqual(self.child.call_async.call_args.args[1]["position"], dict(line=0, character=15))
+
+    def test_atomic_save_watched_file_does_not_reload_server(self):
+        existing = self.proxy.root / "Assets" / "A.cs"
+        existing.write_text("class A {}\n", encoding="utf-8")
+        uri = existing.as_uri()
+        self.proxy.docs.did_open(dict(textDocument=dict(uri=uri, version=1, text="class A {}\n")))
+        self.proxy._reload_from_disk = Mock()
+        # Winc atomic save emits FileChangeType.Created (1) for an existing tracked .cs file.
+        self.dispatch(dict(method="workspace/didChangeWatchedFiles", params=dict(
+            changes=[dict(uri=uri, type=1)],
+        )))
+        self.proxy._reload_from_disk.assert_not_called()
+        # Already open in docs -> don't even forward redundant watched event to csharp-ls.
+        watched_notifies = [c for c in self.child.notify.call_args_list if c.args[0] == "workspace/didChangeWatchedFiles"]
+        self.assertEqual(watched_notifies, [])
+        # Genuinely brand-new .cs file not in workspace MUST still trigger reload.
+        new_uri = (self.proxy.root / "Assets" / "BrandNew.cs").as_uri()
+        self.dispatch(dict(method="workspace/didChangeWatchedFiles", params=dict(
+            changes=[dict(uri=new_uri, type=1)],
+        )))
+        self.proxy._reload_from_disk.assert_called_once()
+
+    def test_decor_requests_defer_during_typing_and_cancel_cleanly(self):
+        with patch("proxy.time.monotonic", return_value=10.0) as now:
+            self.dispatch(dict(method="textDocument/didChange", params={}))
+            now.return_value = 10.07
+            self.dispatch(dict(id=11, method="textDocument/semanticTokens/range", params={}))
+            self.dispatch(dict(id=12, method="textDocument/inlayHint", params={}))
+            self.assertEqual(self.child.call_async.call_count, 0)
+            self.assertEqual(set(self.proxy._deferred_decor), {11, 12})
+            # Client cancels semanticTokens/range when typing continues -> local -32800, never hits csharp-ls.
+            self.dispatch(dict(method="$/cancelRequest", params={"id": 11}))
+            self.reply.assert_called_once_with(11, {"error": {"code": -32800, "message": "Request cancelled"}})
+            self.assertEqual(set(self.proxy._deferred_decor), {12})
+            # Quiet period passes -> remaining decorative request flushes normally.
+            now.return_value = 10.30
+            self.proxy._flush_decor()
+            self.assertEqual(self.child.call_async.call_count, 1)
+            self.assertEqual(self.child.call_async.call_args.args[0], "textDocument/inlayHint")
+
+    def test_resolve_cache_avoids_duplicate_tab_accept_roundtrip(self):
+        self.proxy.generation = 1
+        item = dict(label="renderingData", kind=6, data="uuid-123")
+        self.dispatch(dict(id=20, method="completionItem/resolve", params=item))
+        self.assertEqual(self.child.call_async.call_count, 1)
+        cb = self.child.call_async.call_args.args[2]
+        resolved = dict(item, detail="RenderingData")
+        cb(dict(result=resolved))
+        self.proxy._pool.shutdown()
+        # Second resolve (Winc Tab-accept) hits cache synchronously without touching csharp-ls!
+        self.dispatch(dict(id=21, method="completionItem/resolve", params=item))
+        self.assertEqual(self.child.call_async.call_count, 1)
+        self.reply.assert_called_with(21, {"result": resolved})
+
+    def ranked(self, text, items):
+        lines = text.splitlines()
+        result = self.proxy.completion_enhancer.enhance(
+            items, doc_text=text, line=len(lines)-1, character=len(lines[-1]))
+        return sorted(result["items"], key=lambda it: it["sortText"])
+
+    def test_casts_follow_methods_and_do_not_remove_real_properties(self):
+        items = [{"label": label, "kind": kind} for label, kind in
+                 [("int", 10), ("ToString", 2), ("HasFlag", 2), ("Value", 10), ("@byte", 10)]]
+        ranked = self.ranked("flags.", items)
+        self.assertEqual([it["label"] for it in ranked], ["@byte", "Value", "HasFlag", "ToString", "int"])
+
+    def test_keywords_file_types_and_prefix_order(self):
+        items = [{"label": name, "kind": 7} for name in ("Renderer2DData", "Renderer", "Random", "RenderingData")]
+        items.append({"label": "return", "kind": 14})
+        ranked = self.ranked("RenderingData data; // Random\nr", items)
+        self.assertEqual([it["label"] for it in ranked], ["return", "RenderingData", "Random", "Renderer", "Renderer2DData"])
+        items.extend({"label": f"Render{i}", "kind": 7} for i in range(130))
+        keyword = self.ranked("ren", items)[0]
+        self.assertEqual(keyword["label"], "return")
+        self.assertTrue(keyword["filterText"].startswith("ren"))
+        self.assertNotIn("filterText", items[4])
 
 
 if __name__ == "__main__":
