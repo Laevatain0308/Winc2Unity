@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from completion_context import SelectionHistory, call_snippet, postfix_items
 from hover import (
     AnnotationStore,
     _build_script_reference_url,
@@ -112,6 +113,10 @@ _COMMON_BCL_TYPES: tuple[tuple[str, str, int], ...] = (
 )
 
 # Universal System.Object / ValueType methods that Rider always demotes to the bottom.
+_NUMERIC_CASTS = frozenset("byte char decimal double float int long sbyte short uint ulong ushort".split())
+_TYPE_KINDS = frozenset({7, 8, 13, 22})  # Class, interface, enum, struct
+_FILE_IDENTIFIER = re.compile(r'//[^\n]*|/\*.*?\*/|@"(?:""|[^"])*"|"(?:\\.|[^"\\\n])*"|\b([A-Za-z_]\w*)\b', re.S)
+
 _OBJECT_METHODS: dict[str, tuple[str, str]] = {
     "Equals": ("(object obj)", "bool"),
     "GetHashCode": ("()", "int"),
@@ -159,6 +164,7 @@ _CS_CONTROL_KEYWORDS = frozenset(
 @dataclass
 class _DocContext:
     lines: list[str]
+    identifiers: set[str]
     usings: list[str]
     static_types: list[str]
     class_members: dict[str, tuple[str, str]]  # name -> (detail_suffix, type_desc)
@@ -340,6 +346,8 @@ class CompletionEnhancer:
         core_managed_index: TypeIndex,
         annotations: AnnotationStore,
     ) -> None:
+        self.history = SelectionHistory()
+        self.snippets = False
         self.workspace = workspace
         self.type_index = type_index
         self.core_managed_index = core_managed_index
@@ -348,6 +356,11 @@ class CompletionEnhancer:
         self._bucket_sig: tuple[int, int] = (-1, -1)
         self._buckets: dict[str, list[tuple[str, str, int]]] = {}
         self._doc_ctx_cache: OrderedDict[tuple[str, int], _DocContext] = OrderedDict()
+
+    def forget_document(self, uri: str) -> None:
+        for key in list(self._doc_ctx_cache):
+            if key[0] == uri:
+                self._doc_ctx_cache.pop(key, None)
 
     def warm_indexes(self) -> None:
         """Warm ScriptAssemblies + CoreModule type indexes once on a background thread."""
@@ -366,13 +379,14 @@ class CompletionEnhancer:
 
     def _get_doc_context(self, doc_uri: str, doc_version: int, doc_text: str) -> _DocContext:
         key = (doc_uri, doc_version)
-        if doc_uri and key in self._doc_ctx_cache:
-            self._doc_ctx_cache.move_to_end(key)
-            return self._doc_ctx_cache[key]
+        cached = self._doc_ctx_cache.get(key) if doc_uri else None
+        if cached is not None:
+            return cached
         lines = doc_text.splitlines()
         usings, static_types = _extract_file_usings(doc_text)
         ctx = _DocContext(
             lines=lines,
+            identifiers={m[1] for m in _FILE_IDENTIFIER.finditer(doc_text) if m[1]},
             usings=usings,
             static_types=static_types,
             class_members=_extract_class_members(lines),
@@ -412,10 +426,10 @@ class CompletionEnhancer:
         locals_map: dict[str, str],
         class_members: dict[str, tuple[str, str]],
         lookup_ns: list[str],
-    ) -> ClrTypeInfo | None:
+    ) -> tuple[str, ClrTypeInfo | None]:
         parts = [p.strip() for p in chain_expr.split(".") if p.strip()]
         if not parts:
-            return None
+            return "", None
         head = parts[0]
         cur_type: str | None = locals_map.get(head)
         if cur_type is None and head in class_members:
@@ -427,12 +441,13 @@ class CompletionEnhancer:
         clr = self._resolve_clr_type(cur_type, lookup_ns)
         for seg in parts[1:]:
             if clr is None:
-                return None
+                return "", None
             next_type = clr.member_type(seg)
             if not next_type:
-                return None
-            clr = self._resolve_clr_type(next_type, lookup_ns)
-        return clr
+                return "", None
+            cur_type = next_type.replace("ref ", "")
+            clr = self._resolve_clr_type(cur_type, lookup_ns)
+        return cur_type, clr
 
     def enhance(
         self,
@@ -485,25 +500,52 @@ class CompletionEnhancer:
             ]
 
         receiver_clr: ClrTypeInfo | None = None
+        receiver_type = ""
+        rm = None
         if is_member_access:
             rm = _RECEIVER_CHAIN_RE.search(before_ident)
             if rm:
-                receiver_clr = self._resolve_receiver_clr(
+                receiver_type, receiver_clr = self._resolve_receiver_clr(
                     rm.group(1), locals_map, ctx.class_members, lookup_ns
                 )
 
-        # 1. Re-rank & annotate member/local types (Rider-exact ordering!)
+        # 1. Re-rank and annotate existing candidates.
         ranked = self._rerank_and_annotate(
             items,
             is_member_access=is_member_access,
             receiver_clr=receiver_clr,
             locals_map=locals_map,
             class_members=ctx.class_members,
+            identifiers=ctx.identifiers,
         )
         existing_labels = {
             (it.get("label") or "").split("<", 1)[0].split("(", 1)[0]
             for it in ranked
         }
+
+        right = cur_line[py_col:]
+        method_line = next((i for i in range(line - 1, max(-1, line - 121), -1)
+                            if _METHOD_DECL_RE.match(lines[i].strip())), -1)
+        expr = rm.group(1) if rm else ""
+        scope = (("member", receiver_clr.full_name if receiver_clr else (doc_uri, receiver_type or expr))
+                 if is_member_access else ("local", doc_uri, lines[method_line] if method_line >= 0 else ""))
+        recent = self.history.offer(doc_uri, doc_version, line, before_ident, right, prefix, scope, ranked)
+        # Only count references in the method body, excluding the declaration and comments.
+        used = {m[1]: m.start() for m in _FILE_IDENTIFIER.finditer(
+            "\n".join(lines[method_line + 1:line])) if m[1] in locals_map} if method_line >= 0 else {}
+        expected = re.search(r"(?:^|\s)(?:(\w+)\s+)?(\w+)\s*=\s*$", before_ident)
+        target = (expected[1] or locals_map.get(expected[2])) if expected else None
+        for item in ranked:
+            name = item["label"]
+            kind = item.get("kind")
+            if target and target != "var" and kind == 6 and locals_map.get(name) == target:
+                item["sortText"] = "!0" + item["sortText"]
+            elif name == recent and kind in (2, 3, 5, 6, 10, 20, 21):
+                item["sortText"] = "!1" + item["sortText"]
+            elif kind == 6 and name in used:
+                item["sortText"] = f"!2{99999999-used[name]:08d}" + item["sortText"]
+            if self.snippets and kind in (2, 3):
+                call_snippet(item, before_ident, right)
 
         # 2. Inject Unity lifecycle method snippets at class-body declaration scope
         extra_items: list[dict[str, Any]] = []
@@ -511,6 +553,24 @@ class CompletionEnhancer:
             extra_items.extend(
                 self._unity_lifecycle_items(lines, line, before, prefix, existing_labels)
             )
+
+        if self.snippets and rm and receiver_type and ranked and method_line >= 0 and not _is_class_body_scope(lines, line):
+            head = expr.split(".")[0].strip()
+            left = before_ident[:rm.start()]
+            if (head in locals_map or head in ctx.class_members and not ctx.class_members[head][0]) and (
+                    (not left.strip() and not right.strip()) or
+                    re.fullmatch(r"\s*if\s*\(\s*", left) and right.strip() == ")"):
+                # Roslyn can emit bare keyword placeholders as properties (e.g. bool.if).
+                placeholders = {it["label"] for it in ranked
+                                if it.get("kind") == 10 and it["label"] in ("if", "while", "do", "foreach")
+                                and it.get("insertText") == it["label"] and not it.get("textEdit")
+                                and not it.get("additionalTextEdits") and not it.get("command")}
+                templates = postfix_items(
+                    expr, receiver_type, receiver_clr, line, len(left.encode("utf-16-le")) // 2,
+                    character, not left.strip(), existing_labels - placeholders)
+                replaced = placeholders.intersection(t["label"] for t in templates)
+                ranked = [it for it in ranked if it["label"] not in replaced]
+                extra_items.extend(templates)
 
         # 3. Inject unimported auto-using types when typing an identifier (not after '.')
         capped_auto_using = False
@@ -525,6 +585,18 @@ class CompletionEnhancer:
             extra_items.extend(auto_items)
 
         merged = extra_items + ranked
+
+        # Winc scores literal prefixes before sortText and caps the list at 128.
+        # In crowded lists preserve a typed keyword abbreviation
+        # (e.g. ren → return) as a search alias. Never alter the inserted text.
+        if not is_member_access and len(prefix) >= 3 and len(merged) > 128:
+            query = prefix.lower()
+            for it in ranked:
+                if it.get("kind") != 14:
+                    continue
+                word = it["label"]
+                if word.startswith(query[:2]) and not word.startswith(query) and _is_subsequence(query, word):
+                    it["filterText"] = prefix + " " + (it.get("filterText") or word)
 
         # 4. Optimize `isIncomplete` so Winc filters locally at 0 ms per keystroke whenever safe!
         if is_member_access:
@@ -589,6 +661,7 @@ class CompletionEnhancer:
         receiver_clr: ClrTypeInfo | None,
         locals_map: dict[str, str],
         class_members: dict[str, tuple[str, str]],
+        identifiers: set[str],
     ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for raw in items:
@@ -601,8 +674,10 @@ class CompletionEnhancer:
             is_obj_method = base_name in _OBJECT_METHODS and kind in (2, 3)
 
             if is_member_access:
-                # Rider member order: own fields/props/enums -> own methods -> others -> System.Object methods
-                if is_obj_method:
+                # Roslyn exposes numeric conversions as Property, even on enum instances.
+                if kind == 10 and label in _NUMERIC_CASTS and not (item.get("insertText") or "").startswith("@"):
+                    tier = "5"
+                elif is_obj_method:
                     tier = "4"
                     suffix, desc = _OBJECT_METHODS[base_name]
                     _set_label_details(item, suffix=suffix, desc=desc)
@@ -637,13 +712,18 @@ class CompletionEnhancer:
                             suffix=class_members[base_name][0],
                             desc=class_members[base_name][1],
                         )
+                elif kind == 14:  # Keywords before global types
+                    tier = "2.5"
+                elif kind in _TYPE_KINDS and base_name in identifiers:
+                    tier = "2.6"
                 elif kind == 9:  # Module / Namespace
                     tier = "5"
                 else:
                     tier = "3"
 
             # Case-insensitive sortText prevents ASCII uppercase ('Equals') beating lowercase ('cameraData')!
-            item["sortText"] = f"{tier}_{label.lower()}_{label}"
+            # Tab sorts before digits, so Renderer precedes Renderer2DData.
+            item["sortText"] = f"{tier}\t{label.lower()}\t{label}"
             out.append(item)
         return out
 
@@ -655,6 +735,11 @@ class CompletionEnhancer:
         kind: int | None,
     ) -> None:
         if clr_type.kind == "enum":
+            if kind == 2 and member_name in ("CompareTo", "GetTypeCode", "HasFlag"):
+                suffix, desc = {"CompareTo": ("(object target)", "int"),
+                                "GetTypeCode": ("()", "TypeCode"),
+                                "HasFlag": ("(Enum flag)", "bool")}[member_name]
+                _set_label_details(item, suffix=suffix, desc=desc)
             f = clr_type.fields.get(member_name)
             if f is not None and f.constant is not None:
                 _set_label_details(item, desc=f"= {f.constant}")

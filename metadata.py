@@ -143,6 +143,7 @@ class ClrTypeInfo:
     interfaces: tuple[str, ...]
     fields: dict[str, ClrFieldInfo]
     methods: dict[str, tuple[ClrMethodInfo, ...]]
+    is_flags: bool = False
 
     @property
     def full_name(self) -> str:
@@ -504,7 +505,11 @@ def _prepare_tables(data: bytes):
         0x0B: 2 + has_const_sz + blob_idx,
     }
     table_offsets: dict[int, int] = {}
-    for tid in range(0x0C):
+    # ECMA-335 II.24.2.6: HasCustomAttribute and CustomAttributeType.
+    attr_parent = cidx((6, 4, 1, 2, 8, 9, 10, 0, 14, 23, 20, 17, 26, 27,
+                        32, 35, 38, 39, 40, 42, 44, 43), 5)
+    row_sizes[0x0C] = attr_parent + cidx((6, 10), 3) + blob_idx
+    for tid in range(0x0D):
         n = counts.get(tid, 0)
         if n:
             table_offsets[tid] = p
@@ -694,11 +699,32 @@ def read_single_type_metadata(dll_path: Path, target_full_type: str) -> ClrTypeI
                     interfaces.append(iface_name)
             off += rsz
 
+    # Only inspect attributes for enums. Never infer [Flags] from powers of two.
+    base_type = resolve_tdor(ext)
+    is_flags = False
+    if base_type == "System.Enum" and 12 in table_offsets and 10 in table_offsets:
+        ctor_size = 4 if max(counts.get(6, 0), counts[10]) >= 8192 else 2
+        parent_size = row_sizes[12] - blob_idx - ctor_size
+        owner_size = row_sizes[10] - str_idx - blob_idx
+        for i in range(counts[12]):
+            off = table_offsets[12] + i * row_sizes[12]
+            if unpack_idx(parent_size, off) != (match_idx << 5 | 3):
+                continue
+            ctor = unpack_idx(ctor_size, off + parent_size)
+            if ctor & 7 != 3 or not 1 <= ctor >> 3 <= counts[10]:
+                continue
+            ref = table_offsets[10] + ((ctor >> 3) - 1) * row_sizes[10]
+            owner = unpack_idx(owner_size, ref)
+            if owner & 7 == 1 and resolve_tdor((owner >> 3) << 2 | 1) == "System.FlagsAttribute":
+                is_flags = True
+                break
+
     return ClrTypeInfo(
+        is_flags=is_flags,
         namespace=ns,
         name=nm,
         flags=flags,
-        base_type=resolve_tdor(ext),
+        base_type=base_type,
         interfaces=tuple(interfaces),
         fields=fields,
         methods={k: tuple(v) for k, v in methods_tmp.items()},
