@@ -15,6 +15,7 @@ import time
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from hover import HoverEnhancer
 from metadata import TypeIndex, extract_decompiled_type
 from workspace import UnityWorkspace
 
@@ -403,6 +404,7 @@ class UnityLspProxy:
         self.workspace = UnityWorkspace(self.root)
         self.docs = DocumentStore()
         self.type_index = TypeIndex()
+        self.hover_enhancer = HoverEnhancer(self.workspace, self.type_index)
 
         self.active_projects: set[str] = set()
         self.slnx_path: Path | None = None
@@ -515,6 +517,7 @@ class UnityLspProxy:
             old_child.stop()
 
         self.generation += 1
+        self.hover_enhancer.invalidate_generation()
         self.slnx_path = slnx
         self.active_projects = set(final_active)
 
@@ -787,6 +790,40 @@ class UnityLspProxy:
             return
 
         # --- Request handling ---
+        if method == "textDocument/hover" and isinstance(params, dict):
+            resp = self.child.call(method, params)
+            if "result" in resp and resp["result"]:
+                td_uri = (params.get("textDocument") or {}).get("uri", "")
+                pos_param = params.get("position") or {}
+                open_doc = self.docs._docs.get(td_uri)
+                doc_text = open_doc.text if open_doc is not None else ""
+                doc_ver = open_doc.version if open_doc is not None else 0
+
+                def _def_lookup() -> list[dict[str, Any]]:
+                    d_resp = self.child.call(
+                        "textDocument/definition",
+                        {"textDocument": {"uri": td_uri}, "position": pos_param},
+                        timeout=10.0,
+                    )
+                    res = d_resp.get("result")
+                    if not res:
+                        return []
+                    return res if isinstance(res, list) else [res]
+
+                enhanced = self.hover_enhancer.enhance(
+                    resp["result"],
+                    generation=self.generation,
+                    doc_uri=td_uri,
+                    doc_version=doc_ver,
+                    position=pos_param,
+                    doc_text=doc_text,
+                    active_projects=self.active_projects,
+                    definition_lookup=_def_lookup,
+                )
+                resp = dict(resp, result=enhanced)
+            self._send_reply(req_id, resp)
+            return
+
         if method == "textDocument/diagnostic" and isinstance(params, dict):
             uri = (params.get("textDocument") or {}).get("uri", "")
             if self._diag_gen.get(uri) != self.generation and "previousResultId" in params:

@@ -25,6 +25,10 @@ MMD4Unity 的 Editor 视图共 92 个 `.csproj`、**4,916** 个 `.cs` 文件，�
    - 对比实测：`csharp-ls 0.28.0` 的 `workspace/didChangeConfiguration` 不触发重载，`workspace/didChangeWatchedFiles` 含内置 5 秒防抖（实测 5.61 秒）且会丢失未保存内存修改；代理层在需要晋升程序集时透明重启子进程 `csharp-ls` 并重放所有已打开文档（支持 UTF-16 中文与 Emoji 增量编辑），实测仅需 **2.0–2.4 秒** 且自动回收旧堆内存。
    - 晋升触发条件：打开延迟项目 `.cs` 文件（`didOpen`）；`definition` / `typeDefinition` 命中延迟项目类型时自动晋升并返回真实 `file://` 源码位置（对 `UnityEngine.*` 等无本地 `.csproj` 的引擎 DLL 过滤 `csharp:` URI 以保证 Winc 安全）；`references` / `implementation` / `prepareRename` / `rename` 先查询声明程序集，再按反向依赖闭包 `reverse_closure(decl) ∩ editable_projects` 自动补齐所有可能引用它的可编辑项目。
    - 顺带支持 `workspace/didChangeWatchedFiles` 监听 `.csproj` / `.sln` / `.slnx` 与新增删除 `.cs` 文件，实现自动同步而无需手动重启语言服务。
+4. **Winc 专用 Hover 文档增强（[hover.py](hover.py) + [data/unity_annotations.json](data/unity_annotations.json)）**：
+   - 严格适配 Winc `v0.3.1030` 悬停卡片的 4 种有效渲染元素（`csharp` 围栏代码块、`---` 分隔线、可点击 `[文](url)` 链接与列表），彻底剥离空描述参数（如 `- ``value``:`）与无效果的加粗/斜体/表格语法。
+   - **零反编译、零重启补全**：对 `Assets/` 源码符号直接读定义处声明头、命名空间与程序集；对未晋升的 `Library/ScriptAssemblies/*.dll` 包符号按需从 `Library/PackageCache/` 对应 `.cs` 提取完整声明与 `///` 文档注释；对 `UnityEngine.*` / `UnityEditor.*` 核心 DLL 通过两级懒加载的 ECMA-335 元数据读取修饰符与枚举常量值（如 `CameraType.Reflection = 16`），全程不触发 `csharp-ls` 200–416 ms 的反编译与子进程重启。
+   - 引入锁定 commit 的开源上游元数据（`JetBrains/ExternalAnnotations` MIT 与 `JetBrains/resharper-unity` Apache-2.0，见 [data/NOTICE.md](data/NOTICE.md)，不依赖本机 Rider），补齐 `[Pure]`/`[NotNull]` 等外部注解、`MonoBehaviour.LateUpdate` 等 191 条生命周期说明，以及按 `ProjectSettings/ProjectVersion.txt` 拼接的版本感知 Unity `ScriptReference` 链接与可点击 `[Source: File.cs](file://...)` 直达链接；解析异常静默降级至原始 `csharp-ls` 返回值。
 
 ### 加载模式（`WINC_UNITY_LSP_MODE`）
 
@@ -55,9 +59,10 @@ MMD4Unity 的 Editor 视图共 92 个 `.csproj`、**4,916** 个 `.cs` 文件，�
 3. **`lazy`（Editor → Runtime）过期 DLL 保护与反向跨程序集引用**：仅打开 `MmdReader.cs` 时自动识别 `Assembly-CSharp.dll` 过期并加载源码，`VmdAsset` 跳转 `VmdAsset.cs`、查找引用返回 Runtime + Editor 共 28 处，`new Curve` 构造函数返回 4 处。
 4. **`auto` 直接打开 `Library/PackageCache/` 源码**：`didOpen` 打开 URP 源码文件自动晋升并完成悬停（2.31 s）。
 5. **工程文件变更自动同步**：向 `workspace/didChangeWatchedFiles` 推送 `.csproj` 变更后 2.14 s 内完成工作区重扫与热切，无需重启外层语言服务。
+6. **7 类目标符号 + 生命周期 Hover 增强**：`Mathf.Clamp01`（含 `[Pure]`、无空 `Parameters:`、带 `6000.6` `ScriptReference`）、`Mathf.Clamp`（含完整参数与 `Returns:`）、`Curve`（完整 `public struct Curve` + `Assembly-CSharp` + `VmdAsset.cs` 链接）、`MmdOutlineRendererFeature`（完整继承链 + 摘要）、未晋升 URP DLL 符号 `ScriptableRendererFeature` 与 `EnqueuePass`（完整声明 + 包源码 `///` 摘要 + `Library/PackageCache` 源码链接）、`CameraType.Reflection`（含枚举值 `16` + 摘要 + `ScriptReference`）以及 `MmdAnimator.LateUpdate`（生命周期说明 + `ScriptReference`）全部通过，热 hover 中位数 **0.2–0.4 ms**，进程树总 RSS **400.4 MiB**。
 
 ## 已知边界
 
-- 复用 `Library/ScriptAssemblies/*.dll` 的包符号在未晋升前不含包内 `/// <summary>` XML 注释（Unity 引擎核心程序集如 `UnityEngine.CoreModule` 自带 XML 文档，不受影响）；晋升为源码后自动恢复。
+- 对未在 `Assets/` 或 `Library/PackageCache/` 的引擎核心 DLL（如 `UnityEngine.CoreModule`）不生成本地源码链接，仅提供版本感知的 `ScriptReference` 链接；若未来有需要可再按需扩展。
 - 从用户代码对引擎/包符号执行查找引用时，默认保证覆盖全部可编辑用户程序集，不主动展开全部 90 个第三方包以控制内存上限。
-- 诊断在 `auto`/`lazy` 模式下热中位数比 `full` 略多约 4 ms（21.7 ms vs 17.6 ms），人眼不可感知，但后续若引入自有轻量分析宿主可进一步压低。
+- 诊断在 `auto`/`lazy` 模式下热中位数比 `full` 略多约 4 ms（21.5 ms vs 17.6 ms），人眼不可感知，但后续若引入自有轻量分析宿主可进一步压低。

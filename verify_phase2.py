@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import statistics
 import subprocess
 import sys
 import time
@@ -308,6 +309,156 @@ def scenario_direct_package_didopen(root: Path) -> None:
         print(f"  PackageCache didOpen auto-promotion + hover: OK (total {dt}ms, hover {ms}ms)")
 
 
+def scenario_hover_enhancement_7_symbols(root: Path) -> None:
+    print("\n=== Scenario 6: auto mode — Hover enhancement across 7 target symbols + lifecycle ===")
+    with LspClient(root, "auto") as c:
+        d1, l1, _ = c.open_file("Assets/MMD/Runtime/Animation/MmdSampler.cs")
+        d2, l2, _ = c.open_file("Assets/MMD/Runtime/Rendering/RenderFeatures/MmdOutlineRendererFeature.cs")
+        d3, l3, _ = c.open_file("Assets/MMD/Runtime/Animation/MmdAnimator.cs")
+
+        def check(label: str, doc, p, must_have: list[str], must_not: list[str] = ()):
+            h, first_ms = c.call("textDocument/hover", textDocument=doc, position=p)
+            warm = [c.call("textDocument/hover", textDocument=doc, position=p)[1] for _ in range(5)]
+            med = round(statistics.median(warm), 2)
+            md = h.get("contents", {}).get("value") if isinstance(h, dict) else ""
+            prose = md.split("```", 2)[2] if md.count("```") >= 2 else md
+            for s in must_have:
+                assert s in md, f"[{label}] missing {s!r} in:\n{md}"
+            for s in must_not:
+                assert s not in prose, f"[{label}] forbidden {s!r} in prose:\n{prose}"
+            assert med <= 3.0, f"[{label}] warm hover median {med}ms > 3ms"
+            print(f"  {label}: OK (first={first_ms}ms, warm_med={med}ms)")
+
+        # 1. Mathf.Clamp01: [Pure], public static, no empty Parameters:, ScriptReference 6000.6
+        check(
+            "Mathf.Clamp01",
+            d1,
+            pos(l1, "Mathf.Clamp01", 9),
+            [
+                "// UnityEngine.Mathf · UnityEngine.CoreModule",
+                "[Pure]",
+                "public static float Clamp01(float value)",
+                "Clamps value between 0 and 1 and returns value.",
+                "https://docs.unity3d.com/6000.6/Documentation/ScriptReference/Mathf.Clamp01.html",
+            ],
+            ["Parameters:", "``", "**"],
+        )
+
+        # 2. Curve: complete struct declaration + Assembly-CSharp + clickable Source link
+        check(
+            "Curve",
+            d1,
+            pos(l1, "Ease(Curve", 6),
+            [
+                "// MMD.Runtime.Assets.VmdAsset · Assembly-CSharp",
+                "public struct Curve",
+                "[Source: VmdAsset.cs](file://",
+            ],
+            ["``", "**"],
+        )
+
+        # 3. MmdOutlineRendererFeature: full inheritance chain + summary + Source link
+        check(
+            "MmdOutlineRendererFeature",
+            d2,
+            pos(l2, "class MmdOutlineRendererFeature", 8),
+            [
+                "// MMD.Runtime.Rendering · Assembly-CSharp",
+                "public sealed class MmdOutlineRendererFeature : ScriptableRendererFeature",
+                "Lightweight URP Render Graph feature",
+                "[Source: MmdOutlineRendererFeature.cs](file://",
+            ],
+            ["``", "**"],
+        )
+
+        # 4 & 5. Unpromoted URP DLL symbols: full declaration + package /// summary + Source link
+        check(
+            "ScriptableRendererFeature (unpromoted DLL)",
+            d2,
+            pos(l2, "ScriptableRendererFeature", 4),
+            [
+                "// UnityEngine.Rendering.Universal · Unity.RenderPipelines.Universal.Runtime",
+                "public abstract partial class ScriptableRendererFeature : ScriptableObject, IDisposable",
+                "inject render passes into the renderer",
+                "[Source: ScriptableRendererFeature.cs](file://",
+            ],
+            ["``", "**"],
+        )
+        check(
+            "EnqueuePass (unpromoted DLL)",
+            d2,
+            pos(l2, "EnqueuePass", 3),
+            [
+                "// UnityEngine.Rendering.Universal.ScriptableRenderer · Unity.RenderPipelines.Universal.Runtime",
+                "public void EnqueuePass(ScriptableRenderPass pass)",
+                "Enqueues a render pass for execution.",
+                "- pass — Render pass to be enqueued.",
+                "[Source: ScriptableRenderer.cs](file://",
+            ],
+            ["``", "**"],
+        )
+
+        # 6. CameraType.Reflection: enum numeric value + summary + ScriptReference
+        check(
+            "CameraType.Reflection",
+            d2,
+            pos(l2, "CameraType.Reflection", 14),
+            [
+                "// UnityEngine.CameraType · UnityEngine.CoreModule",
+                "CameraType.Reflection = 16",
+                "rendering reflection probes",
+                "https://docs.unity3d.com/6000.6/Documentation/ScriptReference/CameraType.Reflection.html",
+            ],
+            ["``", "**"],
+        )
+
+        # 7. Mathf.Clamp (in-memory edit): [Pure], non-empty params + Returns: + ScriptReference
+        pt = pos(l1, "Mathf.Clamp01", 6)
+        c.notify(
+            "textDocument/didChange",
+            textDocument=dict(**d1, version=2),
+            contentChanges=[
+                dict(
+                    range=dict(
+                        start=pt,
+                        end=dict(line=pt["line"], character=pt["character"] + 7),
+                    ),
+                    text="Clamp(t, 0f, 1f); // ",
+                )
+            ],
+        )
+        check(
+            "Mathf.Clamp",
+            d1,
+            dict(line=pt["line"], character=pt["character"] + 2),
+            [
+                "// UnityEngine.Mathf · UnityEngine.CoreModule",
+                "[Pure]",
+                "public static float Clamp(float value, float min, float max)",
+                "- value —",
+                "- min —",
+                "- max —",
+                "- Returns:",
+                "https://docs.unity3d.com/6000.6/Documentation/ScriptReference/Mathf.Clamp.html",
+            ],
+            ["``", "**"],
+        )
+
+        # Bonus: Unity MonoBehaviour lifecycle message (LateUpdate in MmdAnimator.cs)
+        check(
+            "MonoBehaviour.LateUpdate (lifecycle)",
+            d3,
+            pos(l3, "void LateUpdate", 6),
+            [
+                "void LateUpdate()",
+                "LateUpdate is called",
+                "https://docs.unity3d.com/6000.6/Documentation/ScriptReference/MonoBehaviour.LateUpdate.html",
+                "[Source: MmdAnimator.cs](file://",
+            ],
+            ["``", "**"],
+        )
+
+
 def main() -> None:
     root = Path(sys.argv[1]).resolve()
     signal.signal(signal.SIGALRM, lambda *_: sys.exit("Phase 2 verification timed out"))
@@ -317,6 +468,7 @@ def main() -> None:
     scenario_lazy_reverse_editor_to_runtime(root)
     scenario_direct_package_didopen(root)
     scenario_watched_file_project_sync(root)
+    scenario_hover_enhancement_7_symbols(root)
     print("\nALL PHASE 2 SCENARIOS PASSED!")
 
 

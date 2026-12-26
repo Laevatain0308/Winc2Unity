@@ -101,6 +101,8 @@ class UnityWorkspace:
         self.deps: dict[str, set[str]] = {}
         self.rev_deps: dict[str, set[str]] = {}
         self.editable_projects: set[str] = set()
+        self.unity_version_short: str | None = None
+        self._ref_dlls_cache: dict[str, Path] | None = None
         self.refresh()
 
     def refresh(self) -> None:
@@ -178,6 +180,56 @@ class UnityWorkspace:
         self.deps = deps
         self.rev_deps = rev_deps
         self.editable_projects = editable
+        self.unity_version_short = self._read_unity_version()
+        self._ref_dlls_cache = None
+
+    def _read_unity_version(self) -> str | None:
+        pv = self.root / "ProjectSettings" / "ProjectVersion.txt"
+        try:
+            text = pv.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return None
+        match = re.search(r"m_EditorVersion:\s*(\d+\.\d+)", text)
+        return match.group(1) if match else None
+
+    def reference_dlls(self, unity_only: bool = True) -> dict[str, Path]:
+        """Lazily collect UnityEngine/UnityEditor (or all) <Reference> DLL paths."""
+        if self._ref_dlls_cache is None:
+            refs: dict[str, Path] = {}
+            scan_names = sorted(self.editable_projects) or sorted(self.projects_by_name)[:5]
+            for name in scan_names:
+                info = self.projects_by_name.get(name)
+                if info is None:
+                    continue
+                try:
+                    tree = ET.parse(info.path)
+                except (OSError, ET.ParseError):
+                    continue
+                proj_dir = info.path.parent
+                for el in tree.getroot().iter():
+                    if _strip_ns(el.tag) != "Reference":
+                        continue
+                    asm = el.attrib.get("Include", "").split(",", 1)[0].strip()
+                    if not asm or asm in refs:
+                        continue
+                    for sub in el:
+                        if _strip_ns(sub.tag) == "HintPath" and sub.text:
+                            raw = sub.text.strip().replace("\\", "/")
+                            p = Path(raw)
+                            resolved = (p if p.is_absolute() else (proj_dir / p)).resolve()
+                            if resolved.is_file():
+                                refs[asm] = resolved
+                            break
+            self._ref_dlls_cache = refs
+        if not unity_only:
+            return self._ref_dlls_cache
+        return {
+            k: v
+            for k, v in self._ref_dlls_cache.items()
+            if k == "UnityEngine"
+            or k == "UnityEditor"
+            or k.startswith(("UnityEngine.", "UnityEditor."))
+        }
 
     def projects_for_file(self, path: Path) -> list[str]:
         resolved = path.resolve()

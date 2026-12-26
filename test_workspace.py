@@ -10,7 +10,14 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from configure import configure
-from metadata import TypeIndex, extract_decompiled_type, read_typedefs
+from hover import (
+    AnnotationStore,
+    HoverEnhancer,
+    _build_script_reference_url,
+    format_winc_hover,
+    parse_raw_hover,
+)
+from metadata import TypeIndex, extract_decompiled_type, read_assembly_metadata, read_typedefs
 from proxy import (
     DocumentStore,
     _filter_metadata_uris,
@@ -299,6 +306,103 @@ class Phase2ProtocolAndMetadataTests(unittest.TestCase):
             {"Unity.RenderPipelines.Universal.Runtime": dll},
         )
         self.assertEqual(hit, {"Unity.RenderPipelines.Universal.Runtime"})
+
+    def test_hover_markdown_cleanup_and_winc_rules(self):
+        raw = (
+            "```csharp\nfloat Mathf.Clamp01(float value)\n```\n\n"
+            "Clamps value between 0 and 1 and returns value.\n\n"
+            "Parameters:\n- ``value``:"
+        )
+        parsed = parse_raw_hover(raw)
+        self.assertEqual(parsed.code, "float Mathf.Clamp01(float value)")
+        self.assertEqual(parsed.summary, "Clamps value between 0 and 1 and returns value.")
+        self.assertEqual(parsed.params, [])
+        md = format_winc_hover(
+            header_comment="UnityEngine.Mathf · UnityEngine.CoreModule",
+            attributes=["Pure"],
+            declaration="public static float Clamp01(float value)",
+            summary=parsed.summary,
+            params=parsed.params,
+            returns=parsed.returns,
+            extras=parsed.extras,
+            links=[
+                (
+                    "Unity ScriptReference: Mathf.Clamp01",
+                    "https://docs.unity3d.com/6000.6/Documentation/ScriptReference/Mathf.Clamp01.html",
+                )
+            ],
+        )
+        self.assertIn("// UnityEngine.Mathf · UnityEngine.CoreModule", md)
+        self.assertIn("[Pure]\npublic static float Clamp01(float value)", md)
+        prose = md.split("```", 2)[2]
+        self.assertNotIn("Parameters:", prose)
+        self.assertNotIn("``", prose)
+        self.assertNotIn("**", prose)
+        self.assertIn("\n\n---\n\n", md)
+
+    def test_hover_annotations_and_script_reference_urls(self):
+        store = AnnotationStore()
+        self.assertIn("Pure", store.get_attributes("UnityEngine.Mathf", "Clamp01", "float value"))
+        self.assertIn(
+            "Pure",
+            store.get_attributes("UnityEngine.Mathf", "Clamp", "float value, float min, float max"),
+        )
+        msg = store.get_unity_message(["MonoBehaviour"], "LateUpdate")
+        self.assertIsNotNone(msg)
+        self.assertIn("Update", msg["description"])
+        sr = _build_script_reference_url("6000.6", "UnityEngine.CameraType", "Reflection", True)
+        self.assertEqual(
+            sr,
+            (
+                "Unity ScriptReference: CameraType.Reflection",
+                "https://docs.unity3d.com/6000.6/Documentation/ScriptReference/CameraType.Reflection.html",
+            ),
+        )
+        sr_prop = _build_script_reference_url("6000.6", "UnityEngine.Transform", "position", False)
+        self.assertEqual(
+            sr_prop[1],
+            "https://docs.unity3d.com/6000.6/Documentation/ScriptReference/Transform-position.html",
+        )
+
+    def test_hover_silent_fallback_on_error(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve() / "FallbackProj"
+        (root / "Assets").mkdir(parents=True)
+        (root / "Assets/A.cs").write_text("class A {}\n")
+        _write_csproj(root / "Assembly-CSharp.csproj", compiles=["Assets/A.cs"])
+        (root / f"{root.name}.slnx").write_text('<Solution><Project Path="Assembly-CSharp.csproj"/></Solution>')
+        ws = UnityWorkspace(root)
+        enh = HoverEnhancer(ws, TypeIndex())
+        raw = {"contents": {"kind": "markdown", "value": "```csharp\nFoo\n```"}}
+
+        def boom():
+            raise RuntimeError("boom")
+
+        out = enh.enhance(
+            raw,
+            generation=1,
+            doc_uri="file:///tmp/A.cs",
+            doc_version=1,
+            position={"line": 0, "character": 0},
+            doc_text="",
+            active_projects={"Assembly-CSharp"},
+            definition_lookup=boom,
+        )
+        self.assertEqual(out, raw)
+
+    def test_ecma335_rich_metadata_enum_and_method_on_coremodule(self):
+        dll = Path(
+            "/Applications/Unity/6000.6.9f1/Unity.app/Contents/Resources/Scripting/Managed/UnityEngine/UnityEngine.CoreModule.dll"
+        )
+        if not dll.is_file():
+            self.skipTest("Unity 6000.6 CoreModule.dll not present")
+        meta = read_assembly_metadata(dll)
+        cam = meta["UnityEngine.CameraType"]
+        self.assertEqual(cam.kind, "enum")
+        self.assertEqual(cam.fields["Reflection"].constant, 16)
+        mathf = meta["UnityEngine.Mathf"]
+        self.assertEqual(mathf.methods["Clamp01"][0].modifiers, "public static")
 
 
 if __name__ == "__main__":
