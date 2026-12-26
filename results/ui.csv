@@ -1,0 +1,7 @@
+app,trial,start_local,intermediate_capture_ms,accepted_capture_ms,verified_text
+winc,1,16:31:49.393,387,795,Mathf.Clamp01(t)
+winc,2,16:31:57.681,388,785,Mathf.Clamp01(t)
+winc,3,16:32:03.264,384,784,Mathf.Clamp01(t)
+Rider,1,16:32:37.558,691,1698,Mathf.Clamp01(t)
+Rider,2,16:32:49.757,677,1362,Mathf.Clamp01(t)
+Rider,3,16:33:02.182,746,1680,Mathf.Clamp01(t)

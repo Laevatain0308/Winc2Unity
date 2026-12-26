@@ -1,0 +1,8 @@
+First correct hover (s) 16.634
+Candidates 56 definition [{'uri': 'file:///Users/laevatain/Documents/Unity/Project/MMD4Unity/Assets/MMD/Runtime/Assets/VmdAsset.cs', 'range': {'start': {'line': 66, 'character': 22}, 'end': {'line': 66, 'character': 27}}}] references 6
+method, first_ms, warm_median_ms, warm_max_ms, warm_count
+textDocument/hover 16103.18 0.48 171.26 10
+textDocument/completion 118.17 1.93 8.87 10
+textDocument/definition 9.1 0.31 0.57 10
+textDocument/references 183.05 5.1 7.52 10
+textDocument/diagnostic 124.06 9.1 13.04 11
