@@ -66,7 +66,9 @@ MMD4Unity 的 Editor 视图共 92 个 `.csproj`、**4,916** 个 `.cs` 文件，�
 4. **`auto` 直接打开 `Library/PackageCache/` 源码**：`didOpen` 打开 URP 源码文件自动晋升并完成悬停（2.31 s）。
 5. **工程文件变更自动同步**：向 `workspace/didChangeWatchedFiles` 推送 `.csproj` 变更后 2.14 s 内完成工作区重扫与热切，无需重启外层语言服务。
 6. **7 类目标符号 + 生命周期 Hover 增强**：`Mathf.Clamp01`（含 `[Pure]`、无空 `Parameters:`、带 `6000.6` `ScriptReference`）、`Mathf.Clamp`（含完整参数与 `Returns:`）、`Curve`（完整 `public struct Curve` + `Assembly-CSharp` + `VmdAsset.cs` 链接）、`MmdOutlineRendererFeature`（完整继承链 + 摘要）、未晋升 URP DLL 符号 `ScriptableRendererFeature` 与 `EnqueuePass`（完整声明 + 包源码 `///` 摘要 + `Library/PackageCache` 源码链接）、`CameraType.Reflection`（含枚举值 `16` + 摘要 + `ScriptReference`）以及 `MmdAnimator.LateUpdate`（生命周期说明 + `ScriptReference`）全部通过，热 hover 中位数 **0.2–0.4 ms**，进程树总 RSS **400.4 MiB**。
-7. **实时编辑态推送诊断与补全增强**：并发发出 `semanticTokens/full` 与 `completion` 时无队头阻塞（`completion` 42.8 ms 先于 `semanticTokens` 70.3 ms 返回）；`didChange` 推送诊断错误恢复低至 **100.8 ms**；`Mathf.` 设置 `isIncomplete=false`；未导入 `StringBuil` / 驼峰 `SRF` 自动插入 `using`（28–118 ms，resolve 0.1 ms）；`MonoBehaviour` 内 `void Awa` 弹出 `Awake()` 代码片段（28.7 ms）；`tr` 将 `transform` 排在 `TrackedReference` 之前（66.9 ms）。
+7. **实时编辑态推送诊断、Rider 风格补全与 P0/P1 性能优化**：
+   - 推送诊断独立至单飞通道并在新 `didChange` 到达时即时 `$/cancelRequest` 取消在途旧诊断；`UnityWorkspace` 改为正则扫描 + `normpath`（冷启 `auto` 降至 **2.05–2.20 s**、`lazy` 降至 **1.967 s**）；ECMA-335 改为单类型按需解码并解析 `#Blob` 成员签名（Python 追踪内存减半至 **14.4 MiB**，未晋升 URP 首悬停压至 **1.4 ms**）；消除单次按键 136 次 `stat()` 并为全部缓存加 LRU 封顶。
+   - 在 `MmdOutlineRendererFeature.cs` 第 40–41 行实测：`ren` 耗时从 309.6 ms 降至 **93.8 ms**（`isIncomplete=False`，#1 `renderer: ScriptableRenderer`、#2 `renderingData: RenderingData`）；`renderingData.` 仅 **38.3 ms**，全部 8 个自身字段/属性带精确类型置顶、`Equals`/`GetHashCode`/`GetType`/`ToString` 带签名沉底；链式 `renderingData.cameraData.` 仅 **23.5 ms**（46 个成员全带类型）。
 
 ## 已知边界
 

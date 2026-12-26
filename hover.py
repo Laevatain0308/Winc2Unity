@@ -1,6 +1,7 @@
 """Winc-tailored Hover documentation enhancer for Unity C# symbols."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -510,9 +511,11 @@ class HoverEnhancer:
         self.core_managed_index = TypeIndex()
         self.managed_index = TypeIndex()
         self.annotations = AnnotationStore()
-        self._file_lines_cache: dict[Path, tuple[int, list[str]]] = {}
-        self._pkg_symbol_cache: dict[tuple[str, str, str | None, int | None], SourceDeclInfo | None] = {}
-        self._hover_cache: dict[tuple[int, str, int, int, int], dict[str, Any]] = {}
+        self._file_lines_cache: OrderedDict[Path, tuple[int, list[str]]] = OrderedDict()
+        self._pkg_symbol_cache: OrderedDict[
+            tuple[str, str, str | None, int | None], tuple[int, SourceDeclInfo | None]
+        ] = OrderedDict()
+        self._hover_cache: OrderedDict[tuple[int, str, int, int, int], dict[str, Any]] = OrderedDict()
 
     def invalidate_generation(self) -> None:
         self._hover_cache.clear()
@@ -524,12 +527,15 @@ class HoverEnhancer:
             return []
         cached = self._file_lines_cache.get(path)
         if cached and cached[0] == mtime:
+            self._file_lines_cache.move_to_end(path)
             return cached[1]
         try:
             lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
         except OSError:
             return []
         self._file_lines_cache[path] = (mtime, lines)
+        if len(self._file_lines_cache) > 64:
+            self._file_lines_cache.popitem(last=False)
         return lines
 
     def _inspect_source_at(self, path: Path, line_no: int) -> SourceDeclInfo | None:
@@ -564,11 +570,21 @@ class HoverEnhancer:
         """Lazily locate a type or member in a deferred package's .cs source files."""
         key = (proj_name, type_short, member, param_count)
         if key in self._pkg_symbol_cache:
-            return self._pkg_symbol_cache[key]
+            cached_mtime, cached_info = self._pkg_symbol_cache[key]
+            if cached_info is None or cached_info.file_path is None:
+                self._pkg_symbol_cache.move_to_end(key)
+                return cached_info
+            try:
+                if cached_info.file_path.stat().st_mtime_ns == cached_mtime:
+                    self._pkg_symbol_cache.move_to_end(key)
+                    return cached_info
+            except OSError:
+                pass
+            self._pkg_symbol_cache.pop(key, None)
 
         info = self.workspace.projects_by_name.get(proj_name)
         if info is None:
-            self._pkg_symbol_cache[key] = None
+            self._pkg_symbol_cache[key] = (0, None)
             return None
 
         # Score candidate files: exact filename match first, then substring match, then rest.
@@ -639,7 +655,15 @@ class HoverEnhancer:
                     break
 
         final = found or fallback_match
-        self._pkg_symbol_cache[key] = final
+        final_mtime = 0
+        if final and final.file_path is not None:
+            try:
+                final_mtime = final.file_path.stat().st_mtime_ns
+            except OSError:
+                final_mtime = 0
+        self._pkg_symbol_cache[key] = (final_mtime, final)
+        if len(self._pkg_symbol_cache) > 256:
+            self._pkg_symbol_cache.popitem(last=False)
         return final
 
     def enhance(
@@ -690,9 +714,9 @@ class HoverEnhancer:
 
         result = dict(raw_hover)
         result["contents"] = {"kind": "markdown", "value": enhanced_md}
-        if len(self._hover_cache) > 512:
-            self._hover_cache.clear()
         self._hover_cache[cache_key] = result
+        if len(self._hover_cache) > 256:
+            self._hover_cache.popitem(last=False)
         return result
 
     def _enhance_markdown(

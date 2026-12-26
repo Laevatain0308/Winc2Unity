@@ -1,6 +1,8 @@
-"""Rider-inspired Unity & C# completion enhancement for Winc."""
+"""Rider-style Unity & C# completion enhancement for Winc."""
 from __future__ import annotations
 
+from collections import OrderedDict
+from dataclasses import dataclass
 import re
 from typing import Any
 
@@ -12,7 +14,7 @@ from hover import (
     format_winc_hover,
     parse_raw_hover,
 )
-from metadata import TypeIndex
+from metadata import ClrTypeInfo, TypeIndex
 from workspace import UnityWorkspace
 
 # Curated high-frequency .NET BCL types for zero-cost auto-using completion.
@@ -109,17 +111,57 @@ _COMMON_BCL_TYPES: tuple[tuple[str, str, int], ...] = (
     ("WeakReference", "System", 7),
 )
 
+# Universal System.Object / ValueType methods that Rider always demotes to the bottom.
+_OBJECT_METHODS: dict[str, tuple[str, str]] = {
+    "Equals": ("(object obj)", "bool"),
+    "GetHashCode": ("()", "int"),
+    "GetType": ("()", "Type"),
+    "ToString": ("()", "string"),
+    "ReferenceEquals": ("(object objA, object objB)", "bool"),
+    "MemberwiseClone": ("()", "object"),
+    "Finalize": ("()", "void"),
+}
+
 _IDENT_TAIL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)$")
+_RECEIVER_CHAIN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*\.\s*$")
 _CLASS_MEMBER_PREFIX_RE = re.compile(
     r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|async|unsafe|new|extern)\s+)*"
     r"(?:(void|bool|IEnumerator)\s+)?"
     r"([A-Za-z_][A-Za-z0-9_]*)?$"
 )
 _USING_LINE_RE = re.compile(r"^\s*using\s+[^=]+;\s*$")
+_PARAM_DECL_RE = re.compile(
+    r"(?:(?:ref|out|in|params|this)\s+)*"
+    r"(?P<type>[A-Za-z_][A-Za-z0-9_<>,.\[\]?]*)\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+)
+_FIELD_OR_PROP_DECL_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|readonly|const|volatile|new|override|virtual|abstract|sealed|required)\s+)*"
+    r"(?P<type>[A-Za-z_][A-Za-z0-9_<>,.\[\]?]+)\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:=|;|=>|\{)"
+)
+_METHOD_DECL_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|extern|unsafe|async|new|partial)\s+)*"
+    r"(?P<ret>[A-Za-z_][A-Za-z0-9_<>,.\[\]?]+)\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\((?P<params>[^)]*)\)"
+)
+_LOCAL_VAR_NEW_RE = re.compile(
+    r"\bvar\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+(?P<type>[A-Za-z_][A-Za-z0-9_<>.]*)"
+)
+_LOCAL_TYPED_RE = re.compile(
+    r"^\s*(?:(?:ref|const|using)\s+)*(?P<type>[A-Za-z_][A-Za-z0-9_<>,.\[\]?]+)\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:=|;)"
+)
+_CS_CONTROL_KEYWORDS = frozenset(
+    {"return", "throw", "if", "else", "for", "foreach", "while", "switch", "case", "new", "await", "yield", "using", "var", "class", "struct", "enum", "interface", "namespace", "public", "private", "protected", "internal"}
+)
 
-# CompletionItemKind priorities
-_LOCAL_HIGH_KINDS = frozenset({2, 3, 5, 6, 10, 21, 23})  # Method, Function, Field, Variable, Property, Constant, Event
-_TYPE_KINDS = frozenset({7, 8, 13, 14, 15, 20, 22, 25})  # Class, Interface, Enum, Keyword, Snippet, EnumMember, Struct, TypeParam
+
+@dataclass
+class _DocContext:
+    lines: list[str]
+    usings: list[str]
+    static_types: list[str]
+    class_members: dict[str, tuple[str, str]]  # name -> (detail_suffix, type_desc)
 
 
 def _camel_match_score(prefix: str, candidate: str) -> int | None:
@@ -132,11 +174,9 @@ def _camel_match_score(prefix: str, candidate: str) -> int | None:
         return 0
     if c_low.startswith(p_low):
         return 10 + min(len(candidate) - len(prefix), 40)
-    # CamelCase initials match (e.g. "SRF" -> "ScriptableRendererFeature", "SB" -> "StringBuilder")
     capitals = "".join(ch for ch in candidate if ch.isupper()).lower()
     if capitals.startswith(p_low):
         return 30 + min(len(candidate), 40)
-    # Ordered subsequence match on word boundaries (uppercase or after '_')
     pi = 0
     for i, ch in enumerate(candidate):
         if pi < len(p_low) and ch.lower() == p_low[pi]:
@@ -145,6 +185,20 @@ def _camel_match_score(prefix: str, candidate: str) -> int | None:
     if pi == len(p_low):
         return 55 + min(len(candidate), 35)
     return None
+
+
+def _is_subsequence(prefix_low: str, text: str) -> bool:
+    """True iff every char in `prefix_low` appears in `text` (case-insensitive) in order."""
+    if not prefix_low:
+        return True
+    t_low = text.lower()
+    pos = 0
+    for ch in prefix_low:
+        idx = t_low.find(ch, pos)
+        if idx < 0:
+            return False
+        pos = idx + 1
+    return True
 
 
 def _compute_using_insertion(doc_text: str, namespace: str) -> dict[str, Any]:
@@ -180,34 +234,104 @@ def _compute_using_insertion(doc_text: str, namespace: str) -> dict[str, Any]:
 
 
 def _is_class_body_scope(lines: list[str], line: int) -> bool:
-    """Heuristic check: True when `line` sits directly inside a class/struct body (not a method)."""
+    """True when `line` sits directly inside a class/struct body (not inside a method body)."""
     depth = 0
     type_depths: list[int] = []
     pending_type = False
     for idx in range(min(line, len(lines))):
         s = lines[idx].strip()
-        if s.startswith("//") or s.startswith("/*") or s.startswith("*"):
+        if not s or s.startswith("//") or s.startswith("/*") or s.startswith("*"):
             continue
-        if re.match(
+        if (
+            "class " in s or "struct " in s or "record " in s
+        ) and re.match(
             r"^(?:(?:public|private|protected|internal|static|sealed|abstract|partial|readonly|ref)\s+)*"
             r"(?:class|struct|record)\s+[A-Za-z_]",
             s,
         ):
             pending_type = True
-        cleaned = re.sub(r'"(?:\\.|[^"\\])*"', "", s)
-        opens = cleaned.count("{")
-        closes = cleaned.count("}")
-        if opens and pending_type:
-            type_depths.append(depth + 1)
-            pending_type = False
-        depth += opens - closes
-        while type_depths and depth < type_depths[-1]:
-            type_depths.pop()
+        if "{" in s or "}" in s:
+            cleaned = re.sub(r'"(?:\\.|[^"\\])*"', "", s) if '"' in s else s
+            opens = cleaned.count("{")
+            closes = cleaned.count("}")
+            if opens and pending_type:
+                type_depths.append(depth + 1)
+                pending_type = False
+            depth += opens - closes
+            while type_depths and depth < type_depths[-1]:
+                type_depths.pop()
     return bool(type_depths) and depth == type_depths[-1]
 
 
+def _extract_class_members(lines: list[str]) -> dict[str, tuple[str, str]]:
+    """Extract fields, properties, and methods declared in `lines` -> {name: (suffix, type)}."""
+    members: dict[str, tuple[str, str]] = {}
+    for ln in lines:
+        s = ln.strip()
+        if not s or s.startswith("//") or s.startswith("[") or s.startswith("using "):
+            continue
+        mm = _METHOD_DECL_RE.match(s)
+        if mm:
+            ret = mm.group("ret")
+            if ret not in _CS_CONTROL_KEYWORDS:
+                name = mm.group("name")
+                params = re.sub(r"\s+", " ", mm.group("params")).strip()
+                members[name] = (f"({params})", ret)
+                continue
+        fm = _FIELD_OR_PROP_DECL_RE.match(s)
+        if fm:
+            ftype = fm.group("type")
+            if ftype not in _CS_CONTROL_KEYWORDS:
+                members[fm.group("name")] = ("", ftype)
+    return members
+
+
+def _extract_local_scope_types(lines: list[str], line: int) -> dict[str, str]:
+    """Extract parameter and local variable types visible above `line` in the enclosing method."""
+    locals_map: dict[str, str] = {}
+    # Walk backward from `line` to find enclosing method signature (bounded scan <= 120 lines).
+    start = max(0, line - 120)
+    method_line = start
+    for idx in range(min(line, len(lines) - 1), start - 1, -1):
+        s = lines[idx].strip()
+        mm = _METHOD_DECL_RE.match(s)
+        if mm and mm.group("ret") not in _CS_CONTROL_KEYWORDS:
+            params_raw = mm.group("params")
+            for part in params_raw.split(","):
+                pm = _PARAM_DECL_RE.search(part.strip())
+                if pm and pm.group("type") not in _CS_CONTROL_KEYWORDS:
+                    locals_map[pm.group("name")] = pm.group("type")
+            method_line = idx + 1
+            break
+
+    for idx in range(method_line, min(line, len(lines))):
+        s = lines[idx].strip()
+        if not s or s.startswith("//"):
+            continue
+        vn = _LOCAL_VAR_NEW_RE.search(s)
+        if vn:
+            locals_map[vn.group("name")] = vn.group("type")
+            continue
+        lt = _LOCAL_TYPED_RE.match(s)
+        if lt and lt.group("type") not in _CS_CONTROL_KEYWORDS:
+            locals_map[lt.group("name")] = lt.group("type")
+    return locals_map
+
+
+def _set_label_details(item: dict[str, Any], suffix: str = "", desc: str = "") -> None:
+    if not suffix and not desc:
+        return
+    ld = dict(item.get("labelDetails") or {})
+    if suffix and not ld.get("detail"):
+        ld["detail"] = suffix
+    if desc and not ld.get("description"):
+        ld["description"] = desc
+    if ld:
+        item["labelDetails"] = ld
+
+
 class CompletionEnhancer:
-    """Augments csharp-ls completions with Unity messages, auto-using types, and ranking."""
+    """Rider-style completion enhancer: ranking, member types, Unity messages, auto-using."""
 
     def __init__(
         self,
@@ -223,6 +347,92 @@ class CompletionEnhancer:
         self._bcl_entries = _COMMON_BCL_TYPES
         self._bucket_sig: tuple[int, int] = (-1, -1)
         self._buckets: dict[str, list[tuple[str, str, int]]] = {}
+        self._doc_ctx_cache: OrderedDict[tuple[str, int], _DocContext] = OrderedDict()
+
+    def warm_indexes(self) -> None:
+        """Warm ScriptAssemblies + CoreModule type indexes once on a background thread."""
+        script_dlls = self.workspace.dll_map()
+        if script_dlls:
+            self.type_index._refresh(script_dlls)
+        unity_dlls = self.workspace.reference_dlls(unity_only=True)
+        core_dlls = {
+            k: v
+            for k, v in unity_dlls.items()
+            if k in ("UnityEngine.CoreModule", "UnityEditor.CoreModule")
+        }
+        if core_dlls:
+            self.core_managed_index._refresh(core_dlls)
+        self._ensure_buckets()
+
+    def _get_doc_context(self, doc_uri: str, doc_version: int, doc_text: str) -> _DocContext:
+        key = (doc_uri, doc_version)
+        if doc_uri and key in self._doc_ctx_cache:
+            self._doc_ctx_cache.move_to_end(key)
+            return self._doc_ctx_cache[key]
+        lines = doc_text.splitlines()
+        usings, static_types = _extract_file_usings(doc_text)
+        ctx = _DocContext(
+            lines=lines,
+            usings=usings,
+            static_types=static_types,
+            class_members=_extract_class_members(lines),
+        )
+        if doc_uri:
+            self._doc_ctx_cache[key] = ctx
+            if len(self._doc_ctx_cache) > 16:
+                self._doc_ctx_cache.popitem(last=False)
+        return ctx
+
+    def _resolve_clr_type(self, type_name: str, lookup_ns: list[str]) -> ClrTypeInfo | None:
+        clean = type_name.replace("ref ", "").rstrip("?").split("<", 1)[0].strip()
+        if not clean:
+            return None
+        script_dlls = self.workspace.dll_map()
+        hits = self.type_index.resolve_short_name(clean, lookup_ns, script_dlls)
+        if hits:
+            full, _asm, dll = hits[0]
+            return self.type_index.get_type_info(dll, full)
+
+        unity_dlls = self.workspace.reference_dlls(unity_only=True)
+        core_dlls = {
+            k: v
+            for k, v in unity_dlls.items()
+            if k in ("UnityEngine.CoreModule", "UnityEditor.CoreModule")
+        }
+        if core_dlls:
+            hits = self.core_managed_index.resolve_short_name(clean, lookup_ns, core_dlls)
+            if hits:
+                full, _asm, dll = hits[0]
+                return self.core_managed_index.get_type_info(dll, full)
+        return None
+
+    def _resolve_receiver_clr(
+        self,
+        chain_expr: str,
+        locals_map: dict[str, str],
+        class_members: dict[str, tuple[str, str]],
+        lookup_ns: list[str],
+    ) -> ClrTypeInfo | None:
+        parts = [p.strip() for p in chain_expr.split(".") if p.strip()]
+        if not parts:
+            return None
+        head = parts[0]
+        cur_type: str | None = locals_map.get(head)
+        if cur_type is None and head in class_members:
+            cur_type = class_members[head][1]
+        if cur_type is None:
+            # Static type / enum receiver (e.g. Mathf, CameraType, RenderPassEvent)
+            cur_type = head
+
+        clr = self._resolve_clr_type(cur_type, lookup_ns)
+        for seg in parts[1:]:
+            if clr is None:
+                return None
+            next_type = clr.member_type(seg)
+            if not next_type:
+                return None
+            clr = self._resolve_clr_type(next_type, lookup_ns)
+        return clr
 
     def enhance(
         self,
@@ -231,6 +441,8 @@ class CompletionEnhancer:
         doc_text: str,
         line: int,
         character: int,
+        doc_uri: str = "",
+        doc_version: int = 0,
     ) -> Any:
         if raw_result is None:
             items: list[dict[str, Any]] = []
@@ -244,14 +456,13 @@ class CompletionEnhancer:
         else:
             return raw_result
 
-        lines = doc_text.splitlines()
+        ctx = self._get_doc_context(doc_uri, doc_version, doc_text)
+        lines = ctx.lines
         cur_line = lines[line] if 0 <= line < len(lines) else ""
-        # Convert UTF-16 character column to Python index safely
         raw_utf16 = cur_line.encode("utf-16-le")
         py_col = len(raw_utf16[: min(character * 2, len(raw_utf16))].decode("utf-16-le", "ignore"))
         before = cur_line[:py_col]
 
-        # Skip enrichment inside line comments or string literals
         if "//" in before:
             return raw_result
 
@@ -260,12 +471,38 @@ class CompletionEnhancer:
         before_ident = before[: ident_m.start()] if ident_m else before
         is_member_access = before_ident.rstrip().endswith(".")
 
-        # 1. Re-rank csharp-ls items for Rider-style relevance
-        ranked = self._rerank_items(items, is_member_access=is_member_access)
+        locals_map = _extract_local_scope_types(lines, line)
+        lookup_ns = ctx.usings + ctx.static_types
+
+        # Prune impossible non-matches on huge identifier lists (40x smaller JSON, 100% recall!)
+        if not is_member_access and prefix and len(items) > 120:
+            p_low = prefix.lower()
+            items = [
+                it
+                for it in items
+                if isinstance(it, dict)
+                and _is_subsequence(p_low, it.get("filterText") or it.get("label") or "")
+            ]
+
+        receiver_clr: ClrTypeInfo | None = None
+        if is_member_access:
+            rm = _RECEIVER_CHAIN_RE.search(before_ident)
+            if rm:
+                receiver_clr = self._resolve_receiver_clr(
+                    rm.group(1), locals_map, ctx.class_members, lookup_ns
+                )
+
+        # 1. Re-rank & annotate member/local types (Rider-exact ordering!)
+        ranked = self._rerank_and_annotate(
+            items,
+            is_member_access=is_member_access,
+            receiver_clr=receiver_clr,
+            locals_map=locals_map,
+            class_members=ctx.class_members,
+        )
         existing_labels = {
             (it.get("label") or "").split("<", 1)[0].split("(", 1)[0]
             for it in ranked
-            if isinstance(it, dict)
         }
 
         # 2. Inject Unity lifecycle method snippets at class-body declaration scope
@@ -283,7 +520,7 @@ class CompletionEnhancer:
             and not before.lstrip().startswith(("using ", "namespace "))
         ):
             auto_items, capped_auto_using = self._unimported_type_items(
-                doc_text, prefix, existing_labels
+                doc_text, ctx.usings, prefix, existing_labels
             )
             extra_items.extend(auto_items)
 
@@ -291,13 +528,10 @@ class CompletionEnhancer:
 
         # 4. Optimize `isIncomplete` so Winc filters locally at 0 ms per keystroke whenever safe!
         if is_member_access:
-            # Member access (e.g. `Mathf.`, `transform.`) already returns the full member set.
             final_incomplete = False
-        elif not capped_auto_using and len(prefix) >= 2:
-            # All matching local + unimported candidates are already in `merged`.
+        elif len(prefix) >= 3 or (not capped_auto_using and len(prefix) >= 2):
             final_incomplete = False
         elif len(prefix) <= 1:
-            # 1-char prefix: allow Winc to refresh once user types 2nd char for auto-using types.
             final_incomplete = True
         else:
             final_incomplete = is_incomplete or capped_auto_using
@@ -347,30 +581,100 @@ class CompletionEnhancer:
         out["documentation"] = {"kind": "markdown", "value": cleaned}
         return out
 
-    def _rerank_items(
-        self, items: list[dict[str, Any]], *, is_member_access: bool
+    def _rerank_and_annotate(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        is_member_access: bool,
+        receiver_clr: ClrTypeInfo | None,
+        locals_map: dict[str, str],
+        class_members: dict[str, tuple[str, str]],
     ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for idx, raw in enumerate(items):
+        for raw in items:
             if not isinstance(raw, dict):
                 continue
             item = dict(raw)
+            label = item.get("label") or ""
+            base_name = label.split("<", 1)[0].split("(", 1)[0]
             kind = item.get("kind")
-            orig_sort = item.get("sortText") or item.get("label") or ""
+            is_obj_method = base_name in _OBJECT_METHODS and kind in (2, 3)
+
             if is_member_access:
-                tier = "0" if kind in _LOCAL_HIGH_KINDS or kind == 20 else "1"
-            else:
-                if kind in _LOCAL_HIGH_KINDS:
-                    tier = "0"
-                elif kind in _TYPE_KINDS:
-                    tier = "1"
-                elif kind == 9:  # Module / Namespace
-                    tier = "3"
+                # Rider member order: own fields/props/enums -> own methods -> others -> System.Object methods
+                if is_obj_method:
+                    tier = "4"
+                    suffix, desc = _OBJECT_METHODS[base_name]
+                    _set_label_details(item, suffix=suffix, desc=desc)
                 else:
+                    if kind in (5, 10, 20, 21):  # Field, Property, EnumMember, Constant
+                        tier = "0"
+                    elif kind in (2, 3, 23):  # Method, Function, Event
+                        tier = "1"
+                    else:
+                        tier = "2"
+                    if receiver_clr is not None:
+                        self._annotate_from_clr(item, receiver_clr, base_name, kind)
+            else:
+                # Rider identifier order: locals/params -> own fields/props -> own methods -> keywords/types -> auto-using -> Object/namespaces
+                if is_obj_method:
+                    tier = "5"
+                    suffix, desc = _OBJECT_METHODS[base_name]
+                    _set_label_details(item, suffix=suffix, desc=desc)
+                elif kind == 6 or base_name in locals_map:  # Local variable / parameter
+                    tier = "0"
+                    if base_name in locals_map:
+                        _set_label_details(item, desc=locals_map[base_name])
+                elif kind in (5, 10, 21):  # Field, Property, Constant
                     tier = "1"
-            item["sortText"] = f"{tier}_{orig_sort}"
+                    if base_name in class_members:
+                        _set_label_details(item, desc=class_members[base_name][1])
+                elif kind in (2, 3, 23):  # Method, Function, Event
+                    tier = "2"
+                    if base_name in class_members:
+                        _set_label_details(
+                            item,
+                            suffix=class_members[base_name][0],
+                            desc=class_members[base_name][1],
+                        )
+                elif kind == 9:  # Module / Namespace
+                    tier = "5"
+                else:
+                    tier = "3"
+
+            # Case-insensitive sortText prevents ASCII uppercase ('Equals') beating lowercase ('cameraData')!
+            item["sortText"] = f"{tier}_{label.lower()}_{label}"
             out.append(item)
         return out
+
+    def _annotate_from_clr(
+        self,
+        item: dict[str, Any],
+        clr_type: ClrTypeInfo,
+        member_name: str,
+        kind: int | None,
+    ) -> None:
+        if clr_type.kind == "enum":
+            f = clr_type.fields.get(member_name)
+            if f is not None and f.constant is not None:
+                _set_label_details(item, desc=f"= {f.constant}")
+            return
+        f = clr_type.fields.get(member_name)
+        if f is not None and f.type_name:
+            _set_label_details(item, desc=f.type_name)
+            return
+        getter = clr_type.methods.get(f"get_{member_name}")
+        if getter and getter[0].return_type:
+            _set_label_details(item, desc=getter[0].return_type)
+            return
+        ms = clr_type.methods.get(member_name)
+        if ms:
+            m0 = ms[0]
+            if len(ms) == 1:
+                suffix = f"({', '.join(m0.param_types)})"
+            else:
+                suffix = f"(+{len(ms) - 1} overloads)"
+            _set_label_details(item, suffix=suffix, desc=m0.return_type)
 
     def _unity_lifecycle_items(
         self,
@@ -447,7 +751,7 @@ class CompletionEnhancer:
                             "detail": f"{static_kw}{ret_t} {mname}({params_str})",
                             "documentation": {"kind": "markdown", "value": doc_md},
                             "filterText": mname,
-                            "sortText": f"0_0_{score:02d}_{mname}",
+                            "sortText": f"0_0_{score:02d}_{mname.lower()}",
                             "insertText": insert_text,
                             "insertTextFormat": 2,
                             "data": {"_wincUnitySynthetic": True},
@@ -456,16 +760,44 @@ class CompletionEnhancer:
         results.sort(key=lambda x: x["sortText"])
         return results[:20]
 
+    def _ensure_buckets(self) -> None:
+        sig = (len(self.type_index._exact), len(self.core_managed_index._exact))
+        if sig == self._bucket_sig:
+            return
+        buckets: dict[str, list[tuple[str, str, int]]] = {}
+        dedup: set[tuple[str, str]] = set()
+
+        def add_bucket(short: str, ns: str, kind: int) -> None:
+            if not ns or not short or short.startswith("_") or "+" in short:
+                return
+            key = (short, ns)
+            if key in dedup:
+                return
+            dedup.add(key)
+            buckets.setdefault(short[0].lower(), []).append((short, ns, kind))
+
+        for short, ns, kind in self._bcl_entries:
+            add_bucket(short, ns, kind)
+        for full_name in self.core_managed_index._exact:
+            if "." in full_name:
+                ns, raw_short = full_name.rsplit(".", 1)
+                add_bucket(raw_short.split("`", 1)[0], ns, 7)
+        for full_name in self.type_index._exact:
+            if "." in full_name:
+                ns, raw_short = full_name.rsplit(".", 1)
+                add_bucket(raw_short.split("`", 1)[0], ns, 7)
+        self._buckets = buckets
+        self._bucket_sig = sig
+
     def _unimported_type_items(
         self,
         doc_text: str,
+        imported_ns: list[str],
         prefix: str,
         existing_labels: set[str],
     ) -> tuple[list[dict[str, Any]], bool]:
-        imported_ns, _ = _extract_file_usings(doc_text)
         imported_set = set(imported_ns)
 
-        # Ensure ScriptAssemblies & CoreModule type indexes are populated lazily
         script_dlls = self.workspace.dll_map()
         if script_dlls:
             self.type_index._refresh(script_dlls)
@@ -478,32 +810,7 @@ class CompletionEnhancer:
         if core_dlls:
             self.core_managed_index._refresh(core_dlls)
 
-        sig = (len(self.type_index._exact), len(self.core_managed_index._exact))
-        if sig != self._bucket_sig:
-            buckets: dict[str, list[tuple[str, str, int]]] = {}
-            dedup: set[tuple[str, str]] = set()
-
-            def add_bucket(short: str, ns: str, kind: int) -> None:
-                if not ns or not short or short.startswith("_") or "+" in short:
-                    return
-                key = (short, ns)
-                if key in dedup:
-                    return
-                dedup.add(key)
-                buckets.setdefault(short[0].lower(), []).append((short, ns, kind))
-
-            for short, ns, kind in self._bcl_entries:
-                add_bucket(short, ns, kind)
-            for full_name in self.core_managed_index._exact:
-                if "." in full_name:
-                    ns, raw_short = full_name.rsplit(".", 1)
-                    add_bucket(raw_short.split("`", 1)[0], ns, 7)
-            for full_name in self.type_index._exact:
-                if "." in full_name:
-                    ns, raw_short = full_name.rsplit(".", 1)
-                    add_bucket(raw_short.split("`", 1)[0], ns, 7)
-            self._buckets = buckets
-            self._bucket_sig = sig
+        self._ensure_buckets()
 
         matches: list[tuple[int, str, str, int]] = []
         for short, ns, kind in self._buckets.get(prefix[0].lower(), ()):
@@ -514,7 +821,7 @@ class CompletionEnhancer:
                 matches.append((sc, short, ns, kind))
 
         matches.sort(key=lambda t: (t[0], len(t[1]), t[1], t[2]))
-        cap = 25
+        cap = 40
         capped = len(matches) > cap
         items: list[dict[str, Any]] = []
         using_edits: dict[str, dict[str, Any]] = {}
@@ -531,7 +838,7 @@ class CompletionEnhancer:
                     "kind": kind,
                     "detail": f"{ns}.{short}",
                     "filterText": short,
-                    "sortText": f"2_{sc:02d}_{short}_{ns}",
+                    "sortText": f"4_{sc:02d}_{short.lower()}_{ns}",
                     "insertText": short,
                     "additionalTextEdits": [edit],
                     "data": {"_wincUnitySynthetic": True},

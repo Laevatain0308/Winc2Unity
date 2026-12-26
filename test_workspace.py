@@ -18,7 +18,7 @@ from hover import (
     format_winc_hover,
     parse_raw_hover,
 )
-from metadata import TypeIndex, extract_decompiled_type, read_assembly_metadata, read_typedefs
+from metadata import TypeIndex, extract_decompiled_type, read_single_type_metadata, read_typedefs
 from proxy import (
     DocumentStore,
     _filter_metadata_uris,
@@ -398,12 +398,14 @@ class Phase2ProtocolAndMetadataTests(unittest.TestCase):
         )
         if not dll.is_file():
             self.skipTest("Unity 6000.6 CoreModule.dll not present")
-        meta = read_assembly_metadata(dll)
-        cam = meta["UnityEngine.CameraType"]
+        cam = read_single_type_metadata(dll, "UnityEngine.CameraType")
+        self.assertIsNotNone(cam)
         self.assertEqual(cam.kind, "enum")
         self.assertEqual(cam.fields["Reflection"].constant, 16)
-        mathf = meta["UnityEngine.Mathf"]
+        mathf = read_single_type_metadata(dll, "UnityEngine.Mathf")
+        self.assertIsNotNone(mathf)
         self.assertEqual(mathf.methods["Clamp01"][0].modifiers, "public static")
+        self.assertEqual(mathf.methods["Clamp01"][0].return_type, "float")
 
     def test_completion_camel_match_and_using_insertion(self):
         self.assertIsNotNone(_camel_match_score("SRF", "ScriptableRendererFeature"))
@@ -452,6 +454,28 @@ class Phase2ProtocolAndMetadataTests(unittest.TestCase):
         tr_item = next(x for x in res_body["items"] if x["label"] == "transform")
         cls_item = next(x for x in res_body["items"] if x["label"] == "TrackedReference")
         self.assertLess(tr_item["sortText"], cls_item["sortText"])
+
+        # 3. Member access: own fields/props ahead of System.Object Equals/ToString + case-insensitive order
+        src_mem = (
+            "using UnityEngine;\n"
+            "public class Demo {\n"
+            "    void F(string myName) {\n"
+            "        myName.\n"
+            "    }\n"
+            "}\n"
+        )
+        raw_mem = [
+            {"label": "Equals", "kind": 2},
+            {"label": "ToString", "kind": 2},
+            {"label": "cameraData", "kind": 5},
+            {"label": "cullResults", "kind": 10},
+        ]
+        res_mem = enh.enhance({"isIncomplete": True, "items": raw_mem}, doc_text=src_mem, line=3, character=15)
+        self.assertFalse(res_mem["isIncomplete"])
+        ordered = [x["label"] for x in sorted(res_mem["items"], key=lambda x: x["sortText"])]
+        self.assertEqual(ordered, ["cameraData", "cullResults", "Equals", "ToString"])
+        eq = next(x for x in res_mem["items"] if x["label"] == "Equals")
+        self.assertEqual(eq["labelDetails"], {"detail": "(object obj)", "description": "bool"})
 
 
 if __name__ == "__main__":

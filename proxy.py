@@ -59,8 +59,8 @@ def _utf16_offset_to_index(line: str, utf16_col: int) -> int:
 
 def _pos_to_offset(text: str, line: int, character: int) -> int:
     if line <= 0:
-        first_end = text.find("\n")
-        seg = text if first_end < 0 else text[:first_end]
+        end = text.find("\n")
+        seg = text if end < 0 else text[:end]
         return _utf16_offset_to_index(seg.rstrip("\r"), character)
     lines = text.splitlines(keepends=True)
     if line >= len(lines):
@@ -464,7 +464,9 @@ class UnityLspProxy:
         self.out_stream = out_stream if out_stream is not None else sys.stdout.buffer
         self._out_lock = threading.Lock()
         self._swap_lock = threading.RLock()
+        # Separate interactive pool from push diagnostics (P0-1: zero worker starvation!)
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="winc-lsp")
+        self._diag_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="winc-diag")
 
         self.workspace = UnityWorkspace(self.root)
         self.docs = DocumentStore()
@@ -483,10 +485,12 @@ class UnityLspProxy:
         self.generation = 0
         self._diag_gen: dict[str, int] = {}
 
-        # Push diagnostics scheduler (60 ms debounce -> ~70 ms total error feedback in Winc!)
+        # P0-1: Isolated single-flight push diagnostics with immediate $/cancelRequest on supersede.
         self._push_diag_enabled = os.environ.get("WINC_UNITY_LSP_PULL_DIAG", "0") != "1"
         self._diag_timers_lock = threading.Lock()
         self._diag_timers: dict[str, threading.Timer] = {}
+        self._inflight_diag: dict[str, tuple[ChildServer, int]] = {}
+        self._warmed_indexes = False
 
         # Active client_id -> (child, child_req_id) for instant $/cancelRequest forwarding
         self._inflight_lock = threading.Lock()
@@ -517,38 +521,50 @@ class UnityLspProxy:
             out["result"] = resp.get("result")
         self._send_to_client(out)
 
-    def _cancel_diag_timer(self, uri: str) -> None:
+    def _cancel_diag_for_uri(self, uri: str) -> None:
         with self._diag_timers_lock:
             t = self._diag_timers.pop(uri, None)
             if t is not None:
                 t.cancel()
+            active = self._inflight_diag.pop(uri, None)
+        if active is not None:
+            child, req_id = active
+            child.notify("$/cancelRequest", {"id": req_id})
 
     def _cancel_all_diag_timers(self) -> None:
         with self._diag_timers_lock:
             for t in self._diag_timers.values():
                 t.cancel()
             self._diag_timers.clear()
+            actives = list(self._inflight_diag.values())
+            self._inflight_diag.clear()
+        for child, req_id in actives:
+            child.notify("$/cancelRequest", {"id": req_id})
 
     def _schedule_diagnostics(self, uri: str, delay_s: float = _DIAG_DEBOUNCE_S) -> None:
         if not self._push_diag_enabled or self._shutdown_requested or not uri.startswith("file://"):
+            return
+        child = self.child
+        if child is None or not child._loaded:
+            # P0-1: Defer startup diagnostics until `Finished loading solution` fires!
             return
         ver = self.docs.version(uri)
         gen = self.generation
         if ver is None or gen == 0:
             return
 
+        # Cancel any pending timer AND any in-flight Roslyn diagnostic for this URI immediately!
+        self._cancel_diag_for_uri(uri)
+
         def _fire() -> None:
             with self._diag_timers_lock:
                 self._diag_timers.pop(uri, None)
             if not self._shutdown_requested:
-                self._pool.submit(self._run_push_diagnostics, uri, ver, gen)
+                self._diag_pool.submit(self._run_push_diagnostics, uri, ver, gen)
 
         with self._diag_timers_lock:
-            old = self._diag_timers.pop(uri, None)
-            if old is not None:
-                old.cancel()
             if delay_s <= 0:
-                self._pool.submit(self._run_push_diagnostics, uri, ver, gen)
+                self._diag_pool.submit(self._run_push_diagnostics, uri, ver, gen)
             else:
                 timer = threading.Timer(delay_s, _fire)
                 timer.daemon = True
@@ -563,11 +579,28 @@ class UnityLspProxy:
             return
         if self.docs.version(uri) != expected_ver:
             return
-        resp = child.call(
-            "textDocument/diagnostic",
-            {"textDocument": {"uri": uri}},
-            timeout=20.0,
-        )
+
+        ev = threading.Event()
+        box: list[dict[str, Any]] = []
+
+        def _done(r: dict[str, Any]) -> None:
+            box.append(r)
+            ev.set()
+
+        req_id = child.call_async("textDocument/diagnostic", {"textDocument": {"uri": uri}}, _done)
+        with self._diag_timers_lock:
+            self._inflight_diag[uri] = (child, req_id)
+        try:
+            if not ev.wait(20.0):
+                child.notify("$/cancelRequest", {"id": req_id})
+                return
+        finally:
+            with self._diag_timers_lock:
+                cur = self._inflight_diag.get(uri)
+                if cur is not None and cur[1] == req_id:
+                    self._inflight_diag.pop(uri, None)
+
+        resp = box[0]
         if self._shutdown_requested or self.generation != expected_gen:
             return
         if self.docs.version(uri) != expected_ver:
@@ -588,6 +621,14 @@ class UnityLspProxy:
                     },
                 }
             )
+
+    def _on_solution_loaded(self) -> None:
+        """Schedule initial diagnostics for open docs and warm completion indexes off critical path."""
+        for doc in self.docs.all_docs():
+            self._schedule_diagnostics(doc.uri, delay_s=0.02)
+        if not self._warmed_indexes:
+            self._warmed_indexes = True
+            self._diag_pool.submit(self.completion_enhancer.warm_indexes)
 
     def _handle_child_message(self, child: ChildServer, msg: dict[str, Any]) -> None:
         if child is not self.child and self.child is not None:
@@ -642,6 +683,10 @@ class UnityLspProxy:
 
         if method == "$/progress" and self.generation > 1:
             return
+        if method == "window/logMessage":
+            txt = (msg.get("params") or {}).get("message", "")
+            if "Finished loading solution" in txt:
+                self._on_solution_loaded()
         self._send_to_client(msg)
 
     def _forward_server_request_to_client(
@@ -723,6 +768,9 @@ class UnityLspProxy:
     def _reload_from_disk(self) -> None:
         with self._swap_lock:
             self.workspace.refresh()
+            self.type_index.invalidate()
+            self.hover_enhancer.core_managed_index.invalidate()
+            self.hover_enhancer.managed_index.invalidate()
             kept = self.active_projects & set(self.workspace.projects_by_name)
             for path in self.docs.open_paths():
                 kept.update(self.workspace.projects_for_file(path))
@@ -886,6 +934,7 @@ class UnityLspProxy:
         finally:
             self._cancel_all_diag_timers()
             self._pool.shutdown(wait=False)
+            self._diag_pool.shutdown(wait=False)
             if self.child is not None:
                 self.child.stop(already_shutdown=self._shutdown_requested)
 
@@ -969,7 +1018,8 @@ class UnityLspProxy:
             uri = self.docs.did_close(params or {})
             self.child.notify(method, params)
             if uri:
-                self._cancel_diag_timer(uri)
+                self._diag_gen.pop(uri, None)
+                self._cancel_diag_for_uri(uri)
                 if self._push_diag_enabled:
                     self._send_to_client(
                         {
@@ -1009,14 +1059,19 @@ class UnityLspProxy:
         if method == "textDocument/completion" and isinstance(params, dict):
             td_uri = (params.get("textDocument") or {}).get("uri", "")
             pos_param = params.get("position") or {}
-            doc_text, _ = self.docs.snapshot(td_uri)
+            doc_text, doc_ver = self.docs.snapshot(td_uri)
             line = int(pos_param.get("line", 0))
             char = int(pos_param.get("character", 0))
 
             def _enhance_completion(resp: dict[str, Any]) -> dict[str, Any]:
                 if "result" in resp:
                     enhanced = self.completion_enhancer.enhance(
-                        resp["result"], doc_text=doc_text, line=line, character=char
+                        resp["result"],
+                        doc_text=doc_text,
+                        line=line,
+                        character=char,
+                        doc_uri=td_uri,
+                        doc_version=doc_ver,
                     )
                     return dict(resp, result=enhanced)
                 return resp

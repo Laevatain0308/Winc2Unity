@@ -505,6 +505,33 @@ def scenario_typing_push_diag_and_completions(root: Path) -> None:
         assert tr_item["sortText"] < ref_item["sortText"], (tr_item, ref_item)
         print(f"  Relevance rank 'tr' (transform < TrackedReference): OK ({ms_tr}ms)")
 
+        # 4. Real user repro: MmdOutlineRendererFeature.cs lines 40-41 (`ren`, `renderingData.`, `renderingData.cameraData.`)
+        d3, l3, _ = c.open_file("Assets/MMD/Runtime/Rendering/RenderFeatures/MmdOutlineRendererFeature.cs")
+        ins_ren = "\n".join(l3[:40] + ["            ren"] + l3[40:])
+        c.notify("textDocument/didChange", textDocument=dict(**d3, version=2), contentChanges=[dict(text=ins_ren)])
+        res_ren, ms_ren = c.call("textDocument/completion", textDocument=d3, position=dict(line=40, character=15))
+        assert res_ren["isIncomplete"] is False, res_ren["isIncomplete"]
+        top_ren = sorted(res_ren["items"], key=lambda x: x["sortText"])
+        assert [top_ren[0]["label"], top_ren[1]["label"]] == ["renderer", "renderingData"], top_ren[:4]
+        assert top_ren[0]["labelDetails"]["description"] == "ScriptableRenderer"
+        assert top_ren[1]["labelDetails"]["description"] == "RenderingData"
+        print(f"  'ren' in MmdOutlineRendererFeature: #1 renderer, #2 renderingData w/ types ({ms_ren}ms)")
+
+        ins_rd = "\n".join(l3[:40] + ["            renderingData."] + l3[40:])
+        c.notify("textDocument/didChange", textDocument=dict(**d3, version=3), contentChanges=[dict(text=ins_rd)])
+        res_rd, ms_rd = c.call("textDocument/completion", textDocument=d3, position=dict(line=40, character=26))
+        rd_sorted = sorted(res_rd["items"], key=lambda x: x["sortText"])
+        assert rd_sorted[0]["label"] == "cameraData" and rd_sorted[0]["labelDetails"]["description"] == "CameraData"
+        assert rd_sorted[-1]["label"] == "ToString" and rd_sorted[-4]["label"] == "Equals"
+        print(f"  'renderingData.' order & types (cameraData..supportsDynamicBatching > Equals..ToString): OK ({ms_rd}ms)")
+
+        ins_cd = "\n".join(l3[:40] + ["            renderingData.cameraData."] + l3[40:])
+        c.notify("textDocument/didChange", textDocument=dict(**d3, version=4), contentChanges=[dict(text=ins_cd)])
+        res_cd, ms_cd = c.call("textDocument/completion", textDocument=d3, position=dict(line=40, character=37))
+        cd_cam = next(x for x in res_cd["items"] if x["label"] == "cameraType")
+        assert cd_cam["labelDetails"]["description"] == "ref CameraType", cd_cam
+        print(f"  Chained 'renderingData.cameraData.' types: OK ({ms_cd}ms)")
+
 
 def main() -> None:
     root = Path(sys.argv[1]).resolve()

@@ -1,10 +1,12 @@
-"""Pure-Python ECMA-335 PE/CLI metadata reader for Unity DLLs."""
+"""Pure-Python ECMA-335 PE/CLI metadata reader with on-demand single-type decoding."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 import re
 import struct
+import time
 from urllib.parse import unquote
 
 _DECOMPILED_RE = re.compile(r"/decompiled/(.+?)\.cs$", re.IGNORECASE)
@@ -26,30 +28,55 @@ _MD_ABSTRACT = 0x0400
 # FieldAttributes (ECMA-335 II.23.1.5)
 _FD_ACCESS_MASK = 0x0007
 _FD_STATIC = 0x0010
-_FD_INITONLY = 0x0020
 _FD_LITERAL = 0x0040
 
 # Element types for Constant table (ECMA-335 II.23.1.16)
 _CONST_FORMATS = {
-    0x02: ("<?", 1),   # BOOLEAN
-    0x03: ("<H", 2),   # CHAR
-    0x04: ("<b", 1),   # I1
-    0x05: ("<B", 1),   # U1
-    0x06: ("<h", 2),   # I2
-    0x07: ("<H", 2),   # U2
-    0x08: ("<i", 4),   # I4
-    0x09: ("<I", 4),   # U4
-    0x0A: ("<q", 8),   # I8
-    0x0B: ("<Q", 8),   # U8
-    0x0C: ("<f", 4),   # R4
-    0x0D: ("<d", 8),   # R8
+    0x02: ("<?", 1),
+    0x03: ("<H", 2),
+    0x04: ("<b", 1),
+    0x05: ("<B", 1),
+    0x06: ("<h", 2),
+    0x07: ("<H", 2),
+    0x08: ("<i", 4),
+    0x09: ("<I", 4),
+    0x0A: ("<q", 8),
+    0x0B: ("<Q", 8),
+    0x0C: ("<f", 4),
+    0x0D: ("<d", 8),
 }
+
+# Element type -> C# display name (ECMA-335 II.23.1.16)
+_SIG_PRIMITIVES = {
+    0x01: "void",
+    0x02: "bool",
+    0x03: "char",
+    0x04: "sbyte",
+    0x05: "byte",
+    0x06: "short",
+    0x07: "ushort",
+    0x08: "int",
+    0x09: "uint",
+    0x0A: "long",
+    0x0B: "ulong",
+    0x0C: "float",
+    0x0D: "double",
+    0x0E: "string",
+    0x16: "TypedReference",
+    0x18: "nint",
+    0x19: "nuint",
+    0x1C: "object",
+}
+
+_RICH_CACHE_MAX = 128
+_REFRESH_TTL_S = 2.0
 
 
 @dataclass(frozen=True)
 class ClrFieldInfo:
     name: str
     flags: int
+    type_name: str = ""
     constant: int | float | bool | str | None = None
 
     @property
@@ -77,6 +104,8 @@ class ClrFieldInfo:
 class ClrMethodInfo:
     name: str
     flags: int
+    return_type: str = ""
+    param_types: tuple[str, ...] = ()
 
     @property
     def modifiers(self) -> str:
@@ -144,6 +173,19 @@ class ClrTypeInfo:
             7: "private protected",
             0: "internal",
         }.get(vis, "public")
+
+    def member_type(self, member: str) -> str:
+        """Return concise C# type for a field, property, or method on this type."""
+        f = self.fields.get(member)
+        if f is not None and f.type_name:
+            return f.type_name
+        getter = self.methods.get(f"get_{member}")
+        if getter and getter[0].return_type:
+            return getter[0].return_type
+        ms = self.methods.get(member)
+        if ms and ms[0].return_type:
+            return ms[0].return_type
+        return ""
 
     def format_declaration(self) -> str:
         parts = [self.visibility]
@@ -273,30 +315,113 @@ def _read_cstr(data: bytes, str_off: int, idx: int) -> str:
     return data[start:end].decode("utf-8", "ignore")
 
 
+def _read_compressed_uint(buf: bytes, pos: int) -> tuple[int, int]:
+    if pos >= len(buf):
+        return 0, pos
+    b0 = buf[pos]
+    if (b0 & 0x80) == 0:
+        return b0, pos + 1
+    if (b0 & 0xC0) == 0x80 and pos + 2 <= len(buf):
+        return ((b0 & 0x3F) << 8) | buf[pos + 1], pos + 2
+    if pos + 4 <= len(buf):
+        val = (
+            ((b0 & 0x1F) << 24)
+            | (buf[pos + 1] << 16)
+            | (buf[pos + 2] << 8)
+            | buf[pos + 3]
+        )
+        return val, pos + 4
+    return 0, len(buf)
+
+
 def _read_blob(data: bytes, blob_off: int, idx: int) -> bytes:
     if blob_off == 0 or idx == 0:
         return b""
     p = blob_off + idx
     if p >= len(data):
         return b""
-    b0 = data[p]
-    if (b0 & 0x80) == 0:
-        length, start = b0, p + 1
-    elif (b0 & 0xC0) == 0x80:
-        if p + 2 > len(data):
-            return b""
-        length, start = ((b0 & 0x3F) << 8) | data[p + 1], p + 2
-    else:
-        if p + 4 > len(data):
-            return b""
-        length = (
-            ((b0 & 0x1F) << 24)
-            | (data[p + 1] << 16)
-            | (data[p + 2] << 8)
-            | data[p + 3]
-        )
-        start = p + 4
+    length, start = _read_compressed_uint(data, p)
     return data[start : start + length]
+
+
+def _decode_sig_type(blob: bytes, pos: int, resolve_tdor) -> tuple[str, int]:
+    """Decode one ECMA-335 Type signature element into a concise C# type name."""
+    if pos >= len(blob):
+        return "", pos
+    elem = blob[pos]
+    pos += 1
+    while elem in (0x1F, 0x20, 0x45):  # CMOD_REQD, CMOD_OPT, PINNED
+        if elem in (0x1F, 0x20):
+            _, pos = _read_compressed_uint(blob, pos)
+        if pos >= len(blob):
+            return "", pos
+        elem = blob[pos]
+        pos += 1
+
+    if elem in _SIG_PRIMITIVES:
+        return _SIG_PRIMITIVES[elem], pos
+    if elem in (0x11, 0x12):  # VALUETYPE / CLASS
+        coded, pos = _read_compressed_uint(blob, pos)
+        full = resolve_tdor(coded) or ""
+        short = full.rsplit(".", 1)[-1].split("`", 1)[0]
+        return short, pos
+    if elem == 0x1D:  # SZARRAY
+        inner, pos = _decode_sig_type(blob, pos, resolve_tdor)
+        return (f"{inner}[]" if inner else "[]"), pos
+    if elem == 0x10:  # BYREF
+        inner, pos = _decode_sig_type(blob, pos, resolve_tdor)
+        return (f"ref {inner}" if inner else "ref"), pos
+    if elem == 0x0F:  # PTR
+        inner, pos = _decode_sig_type(blob, pos, resolve_tdor)
+        return (f"{inner}*" if inner else "void*"), pos
+    if elem == 0x15:  # GENERICINST
+        base, pos = _decode_sig_type(blob, pos, resolve_tdor)
+        argc, pos = _read_compressed_uint(blob, pos)
+        args: list[str] = []
+        for _ in range(min(argc, 8)):
+            a, pos = _decode_sig_type(blob, pos, resolve_tdor)
+            args.append(a or "T")
+        if base == "Nullable" and len(args) == 1:
+            return f"{args[0]}?", pos
+        return (f"{base}<{', '.join(args)}>" if base else ""), pos
+    if elem in (0x13, 0x1E):  # VAR / MVAR (generic type parameter index)
+        idx, pos = _read_compressed_uint(blob, pos)
+        return (f"T{idx}" if idx else "T"), pos
+    if elem == 0x14:  # Multi-dimensional ARRAY
+        inner, pos = _decode_sig_type(blob, pos, resolve_tdor)
+        rank, pos = _read_compressed_uint(blob, pos)
+        nsizes, pos = _read_compressed_uint(blob, pos)
+        for _ in range(nsizes):
+            _, pos = _read_compressed_uint(blob, pos)
+        nlo, pos = _read_compressed_uint(blob, pos)
+        for _ in range(nlo):
+            _, pos = _read_compressed_uint(blob, pos)
+        commas = "," * max(0, rank - 1)
+        return (f"{inner}[{commas}]" if inner else ""), pos
+    return "", pos
+
+
+def _decode_field_sig(blob: bytes, resolve_tdor) -> str:
+    if len(blob) < 2 or blob[0] != 0x06:
+        return ""
+    t, _ = _decode_sig_type(blob, 1, resolve_tdor)
+    return t
+
+
+def _decode_method_sig(blob: bytes, resolve_tdor) -> tuple[str, tuple[str, ...]]:
+    if len(blob) < 3:
+        return "", ()
+    cc = blob[0]
+    pos = 1
+    if cc & 0x10:  # GENERIC
+        _, pos = _read_compressed_uint(blob, pos)
+    param_count, pos = _read_compressed_uint(blob, pos)
+    ret_type, pos = _decode_sig_type(blob, pos, resolve_tdor)
+    params: list[str] = []
+    for _ in range(min(param_count, 16)):
+        pt, pos = _decode_sig_type(blob, pos, resolve_tdor)
+        params.append(pt or "object")
+    return ret_type, tuple(params)
 
 
 def read_typedefs(dll_path: Path) -> list[str]:
@@ -344,18 +469,13 @@ def read_typedefs(dll_path: Path) -> list[str]:
     return out
 
 
-def read_assembly_metadata(dll_path: Path) -> dict[str, ClrTypeInfo]:
-    """Parse TypeDef, TypeRef, Field, MethodDef, InterfaceImpl, and Constant tables."""
-    try:
-        data = dll_path.read_bytes()
-    except OSError:
-        return {}
+def _prepare_tables(data: bytes):
     parsed = _open_metadata_streams(data)
     if parsed is None:
-        return {}
+        return None
     str_off, blob_off, p, str_idx, guid_idx, blob_idx, counts = parsed
     if 2 not in counts:
-        return {}
+        return None
 
     def tidx(tid: int) -> int:
         return 4 if counts.get(tid, 0) >= 65536 else 2
@@ -364,30 +484,25 @@ def read_assembly_metadata(dll_path: Path) -> dict[str, ClrTypeInfo]:
         mx = max(counts.get(t, 0) for t in tids)
         return 4 if mx >= (1 << (16 - bits)) else 2
 
-    def unpack_idx(size: int, off: int) -> int:
-        return struct.unpack_from("<I" if size == 4 else "<H", data, off)[0]
-
-    # Table row sizes for tables 0..11 (ECMA-335 II.22)
     res_scope_sz = cidx((0x00, 0x1A, 0x23, 0x01), 2)
     tdef_or_ref_sz = cidx((0x02, 0x01, 0x1B), 2)
     member_ref_parent_sz = cidx((0x02, 0x01, 0x1A, 0x06, 0x1B), 3)
     has_const_sz = cidx((0x04, 0x08, 0x17), 2)
 
     row_sizes = {
-        0x00: 2 + str_idx + guid_idx * 3,                              # Module
-        0x01: res_scope_sz + str_idx * 2,                              # TypeRef
-        0x02: 4 + str_idx * 2 + tdef_or_ref_sz + tidx(4) + tidx(6),    # TypeDef
-        0x03: tidx(4),                                                 # FieldPtr
-        0x04: 2 + str_idx + blob_idx,                                  # Field
-        0x05: tidx(6),                                                 # MethodPtr
-        0x06: 4 + 2 + 2 + str_idx + blob_idx + tidx(8),                # MethodDef
-        0x07: tidx(8),                                                 # ParamPtr
-        0x08: 2 + 2 + str_idx,                                         # Param
-        0x09: tidx(2) + tdef_or_ref_sz,                                # InterfaceImpl
-        0x0A: member_ref_parent_sz + str_idx + blob_idx,               # MemberRef
-        0x0B: 2 + has_const_sz + blob_idx,                             # Constant
+        0x00: 2 + str_idx + guid_idx * 3,
+        0x01: res_scope_sz + str_idx * 2,
+        0x02: 4 + str_idx * 2 + tdef_or_ref_sz + tidx(4) + tidx(6),
+        0x03: tidx(4),
+        0x04: 2 + str_idx + blob_idx,
+        0x05: tidx(6),
+        0x06: 4 + 2 + 2 + str_idx + blob_idx + tidx(8),
+        0x07: tidx(8),
+        0x08: 2 + 2 + str_idx,
+        0x09: tidx(2) + tdef_or_ref_sz,
+        0x0A: member_ref_parent_sz + str_idx + blob_idx,
+        0x0B: 2 + has_const_sz + blob_idx,
     }
-
     table_offsets: dict[int, int] = {}
     for tid in range(0x0C):
         n = counts.get(tid, 0)
@@ -395,146 +510,210 @@ def read_assembly_metadata(dll_path: Path) -> dict[str, ClrTypeInfo]:
             table_offsets[tid] = p
             p += n * row_sizes[tid]
 
-    # 1. TypeRef (1-indexed)
-    type_refs: list[str] = [""]
-    if 0x01 in table_offsets:
-        off = table_offsets[0x01]
-        rsz = row_sizes[0x01]
-        for _ in range(counts[0x01]):
-            ni = unpack_idx(str_idx, off + res_scope_sz)
-            nsi = unpack_idx(str_idx, off + res_scope_sz + str_idx)
-            nm = _read_cstr(data, str_off, ni)
-            ns = _read_cstr(data, str_off, nsi)
-            type_refs.append(f"{ns}.{nm}" if ns else nm)
-            off += rsz
+    return (
+        str_off,
+        blob_off,
+        str_idx,
+        blob_idx,
+        counts,
+        row_sizes,
+        table_offsets,
+        res_scope_sz,
+        tdef_or_ref_sz,
+        has_const_sz,
+        tidx(2),
+        tidx(4),
+        tidx(6),
+    )
 
-    # 2. TypeDef raw rows (1-indexed)
-    td_rows: list[tuple[int, str, str, int, int, int]] = [(0, "", "", 0, 1, 1)]
-    td_names: list[str] = [""]
-    off = table_offsets[0x02]
-    rsz = row_sizes[0x02]
-    f_sz = tidx(4)
-    m_sz = tidx(6)
-    for _ in range(counts[0x02]):
-        flags = struct.unpack_from("<I", data, off)[0]
+
+def read_single_type_metadata(dll_path: Path, target_full_type: str) -> ClrTypeInfo | None:
+    """Decode rich metadata ONLY for `target_full_type` (P0-2: avoids instantiating whole DLL)."""
+    try:
+        data = dll_path.read_bytes()
+    except OSError:
+        return None
+    prep = _prepare_tables(data)
+    if prep is None:
+        return None
+    (
+        str_off,
+        blob_off,
+        str_idx,
+        blob_idx,
+        counts,
+        row_sizes,
+        table_offsets,
+        res_scope_sz,
+        tdef_or_ref_sz,
+        has_const_sz,
+        td_sz,
+        f_sz,
+        m_sz,
+    ) = prep
+
+    def unpack_idx(size: int, off: int) -> int:
+        return struct.unpack_from("<I" if size == 4 else "<H", data, off)[0]
+
+    # Scan ONLY TypeDef name/ns to locate the 1 matching row (no object allocations!)
+    n_td = counts[0x02]
+    td_base = table_offsets[0x02]
+    td_rsz = row_sizes[0x02]
+    target_prefix = target_full_type + "`"
+    match_idx = 0
+    match_row: tuple[int, str, str, int, int, int] | None = None
+
+    for idx in range(1, n_td + 1):
+        off = td_base + (idx - 1) * td_rsz
         ni = unpack_idx(str_idx, off + 4)
         nsi = unpack_idx(str_idx, off + 4 + str_idx)
-        ext = unpack_idx(tdef_or_ref_sz, off + 4 + str_idx * 2)
-        flist = unpack_idx(f_sz, off + 4 + str_idx * 2 + tdef_or_ref_sz)
-        mlist = unpack_idx(m_sz, off + 4 + str_idx * 2 + tdef_or_ref_sz + f_sz)
         nm = _read_cstr(data, str_off, ni)
+        if not nm:
+            continue
         ns = _read_cstr(data, str_off, nsi)
-        td_rows.append((flags, ns, nm, ext, flist, mlist))
-        td_names.append(f"{ns}.{nm}" if ns else nm)
-        off += rsz
+        full = f"{ns}.{nm}" if ns else nm
+        if full == target_full_type or (match_idx == 0 and full.startswith(target_prefix)):
+            flags = struct.unpack_from("<I", data, off)[0]
+            ext = unpack_idx(tdef_or_ref_sz, off + 4 + str_idx * 2)
+            flist = unpack_idx(f_sz, off + 4 + str_idx * 2 + tdef_or_ref_sz)
+            mlist = unpack_idx(m_sz, off + 4 + str_idx * 2 + tdef_or_ref_sz + f_sz)
+            match_idx = idx
+            match_row = (flags, ns, nm, ext, flist, mlist)
+            if full == target_full_type:
+                break
 
-    def decode_type_def_or_ref(coded: int) -> str | None:
+    if match_row is None:
+        return None
+
+    flags, ns, nm, ext, flist, mlist = match_row
+    if match_idx < n_td:
+        next_off = td_base + match_idx * td_rsz
+        f_end = unpack_idx(f_sz, next_off + 4 + str_idx * 2 + tdef_or_ref_sz)
+        m_end = unpack_idx(m_sz, next_off + 4 + str_idx * 2 + tdef_or_ref_sz + f_sz)
+    else:
+        f_end = counts.get(0x04, 0) + 1
+        m_end = counts.get(0x06, 0) + 1
+
+    # Lazy TypeDefOrRef resolver (direct random access into TypeDef/TypeRef — O(1)!)
+    tr_base = table_offsets.get(0x01, 0)
+    tr_rsz = row_sizes[0x01]
+    n_tr = counts.get(0x01, 0)
+
+    def resolve_tdor(coded: int) -> str | None:
         if coded == 0:
             return None
         tag = coded & 0x3
-        idx = coded >> 2
-        if tag == 0 and 0 < idx < len(td_names):
-            return td_names[idx]
-        if tag == 1 and 0 < idx < len(type_refs):
-            return type_refs[idx]
+        row = coded >> 2
+        if tag == 0 and 1 <= row <= n_td:
+            o = td_base + (row - 1) * td_rsz
+            rn = _read_cstr(data, str_off, unpack_idx(str_idx, o + 4))
+            rns = _read_cstr(data, str_off, unpack_idx(str_idx, o + 4 + str_idx))
+            return f"{rns}.{rn}" if rns else rn
+        if tag == 1 and 1 <= row <= n_tr and tr_base:
+            o = tr_base + (row - 1) * tr_rsz
+            rn = _read_cstr(data, str_off, unpack_idx(str_idx, o + res_scope_sz))
+            rns = _read_cstr(data, str_off, unpack_idx(str_idx, o + res_scope_sz + str_idx))
+            return f"{rns}.{rn}" if rns else rn
         return None
 
-    # 3. Constant values for Field rows (HasConstant tag 0 = Field)
+    # Constants ONLY for field rows in [flist, f_end)
     field_constants: dict[int, int | float | bool | str] = {}
-    if 0x0B in table_offsets:
+    if 0x0B in table_offsets and f_end > flist:
         off = table_offsets[0x0B]
         rsz = row_sizes[0x0B]
         for _ in range(counts[0x0B]):
-            etype = data[off]
             parent = unpack_idx(has_const_sz, off + 2)
-            bidx = unpack_idx(blob_idx, off + 2 + has_const_sz)
+            if (parent & 0x3) == 0:
+                frow = parent >> 2
+                if flist <= frow < f_end:
+                    etype = data[off]
+                    bidx = unpack_idx(blob_idx, off + 2 + has_const_sz)
+                    blob = _read_blob(data, blob_off, bidx)
+                    if etype in _CONST_FORMATS:
+                        fmt, sz = _CONST_FORMATS[etype]
+                        if len(blob) >= sz:
+                            field_constants[frow] = struct.unpack_from(fmt, blob, 0)[0]
+                    elif etype == 0x0E:
+                        field_constants[frow] = blob.decode("utf-16-le", "ignore")
             off += rsz
-            if (parent & 0x3) != 0:
+
+    # Fields ONLY in [flist, f_end)
+    fields: dict[str, ClrFieldInfo] = {}
+    if 0x04 in table_offsets and f_end > flist:
+        f_base = table_offsets[0x04]
+        f_rsz = row_sizes[0x04]
+        n_f = counts[0x04]
+        for frow in range(flist, min(f_end, n_f + 1)):
+            o = f_base + (frow - 1) * f_rsz
+            fflags = struct.unpack_from("<H", data, o)[0]
+            fname = _read_cstr(data, str_off, unpack_idx(str_idx, o + 2))
+            if not fname or fname == "value__":
                 continue
-            field_row = parent >> 2
-            blob = _read_blob(data, blob_off, bidx)
-            if etype in _CONST_FORMATS:
-                fmt, sz = _CONST_FORMATS[etype]
-                if len(blob) >= sz:
-                    field_constants[field_row] = struct.unpack_from(fmt, blob, 0)[0]
-            elif etype == 0x0E:  # STRING (UTF-16LE)
-                field_constants[field_row] = blob.decode("utf-16-le", "ignore")
+            fsig = _read_blob(data, blob_off, unpack_idx(blob_idx, o + 2 + str_idx))
+            ftype = _decode_field_sig(fsig, resolve_tdor)
+            fields[fname] = ClrFieldInfo(
+                name=fname,
+                flags=fflags,
+                type_name=ftype,
+                constant=field_constants.get(frow),
+            )
 
-    # 4. Fields (1-indexed)
-    field_rows: list[tuple[int, str]] = [(0, "")]
-    if 0x04 in table_offsets:
-        off = table_offsets[0x04]
-        rsz = row_sizes[0x04]
-        for _ in range(counts[0x04]):
-            fflags = struct.unpack_from("<H", data, off)[0]
-            ni = unpack_idx(str_idx, off + 2)
-            field_rows.append((fflags, _read_cstr(data, str_off, ni)))
-            off += rsz
+    # Methods ONLY in [mlist, m_end)
+    methods_tmp: dict[str, list[ClrMethodInfo]] = {}
+    if 0x06 in table_offsets and m_end > mlist:
+        m_base = table_offsets[0x06]
+        m_rsz = row_sizes[0x06]
+        n_m = counts[0x06]
+        for mrow in range(mlist, min(m_end, n_m + 1)):
+            o = m_base + (mrow - 1) * m_rsz
+            mflags = struct.unpack_from("<H", data, o + 6)[0]
+            mname = _read_cstr(data, str_off, unpack_idx(str_idx, o + 8))
+            if not mname or mname.startswith("<"):
+                continue
+            msig = _read_blob(data, blob_off, unpack_idx(blob_idx, o + 8 + str_idx))
+            ret_t, param_ts = _decode_method_sig(msig, resolve_tdor)
+            methods_tmp.setdefault(mname, []).append(
+                ClrMethodInfo(
+                    name=mname,
+                    flags=mflags,
+                    return_type=ret_t,
+                    param_types=param_ts,
+                )
+            )
 
-    # 5. Methods (1-indexed)
-    method_rows: list[tuple[int, str]] = [(0, "")]
-    if 0x06 in table_offsets:
-        off = table_offsets[0x06]
-        rsz = row_sizes[0x06]
-        for _ in range(counts[0x06]):
-            mflags = struct.unpack_from("<H", data, off + 6)[0]
-            ni = unpack_idx(str_idx, off + 8)
-            method_rows.append((mflags, _read_cstr(data, str_off, ni)))
-            off += rsz
-
-    # 6. InterfaceImpl (TypeDef row -> list of interface names)
-    td_interfaces: dict[int, list[str]] = {}
+    # Interfaces ONLY for match_idx
+    interfaces: list[str] = []
     if 0x09 in table_offsets:
         off = table_offsets[0x09]
         rsz = row_sizes[0x09]
-        td_sz = tidx(2)
         for _ in range(counts[0x09]):
             cls_row = unpack_idx(td_sz, off)
-            iface_coded = unpack_idx(tdef_or_ref_sz, off + td_sz)
-            iface_name = decode_type_def_or_ref(iface_coded)
-            if iface_name:
-                td_interfaces.setdefault(cls_row, []).append(iface_name)
+            if cls_row == match_idx:
+                iface_name = resolve_tdor(unpack_idx(tdef_or_ref_sz, off + td_sz))
+                if iface_name:
+                    interfaces.append(iface_name)
             off += rsz
 
-    # Assemble ClrTypeInfo map
-    n_td = counts[0x02]
-    n_fields = counts.get(0x04, 0)
-    n_methods = counts.get(0x06, 0)
-    result: dict[str, ClrTypeInfo] = {}
-    for idx in range(1, n_td + 1):
-        flags, ns, nm, ext, flist, mlist = td_rows[idx]
-        if not nm or nm == "<Module>" or nm.startswith("<"):
-            continue
-        f_end = td_rows[idx + 1][4] if idx < n_td else n_fields + 1
-        m_end = td_rows[idx + 1][5] if idx < n_td else n_methods + 1
+    return ClrTypeInfo(
+        namespace=ns,
+        name=nm,
+        flags=flags,
+        base_type=resolve_tdor(ext),
+        interfaces=tuple(interfaces),
+        fields=fields,
+        methods={k: tuple(v) for k, v in methods_tmp.items()},
+    )
 
-        fields: dict[str, ClrFieldInfo] = {}
-        for frow in range(flist, min(f_end, len(field_rows))):
-            fflags, fname = field_rows[frow]
-            if fname and fname != "value__":
-                fields[fname] = ClrFieldInfo(
-                    name=fname, flags=fflags, constant=field_constants.get(frow)
-                )
 
-        methods_tmp: dict[str, list[ClrMethodInfo]] = {}
-        for mrow in range(mlist, min(m_end, len(method_rows))):
-            mflags, mname = method_rows[mrow]
-            if mname and not mname.startswith("<"):
-                methods_tmp.setdefault(mname, []).append(
-                    ClrMethodInfo(name=mname, flags=mflags)
-                )
-
-        info = ClrTypeInfo(
-            namespace=ns,
-            name=nm,
-            flags=flags,
-            base_type=decode_type_def_or_ref(ext),
-            interfaces=tuple(td_interfaces.get(idx, ())),
-            fields=fields,
-            methods={k: tuple(v) for k, v in methods_tmp.items()},
-        )
-        result[info.full_name] = info
-    return result
+def read_assembly_metadata(dll_path: Path) -> dict[str, ClrTypeInfo]:
+    """Compatibility helper returning ClrTypeInfo map (prefer `read_single_type_metadata`)."""
+    types = read_typedefs(dll_path)
+    out: dict[str, ClrTypeInfo] = {}
+    for full in types:
+        ti = read_single_type_metadata(dll_path, full)
+        if ti is not None:
+            out[ti.full_name] = ti
+    return out
 
 
 def extract_decompiled_type(uri: str) -> str | None:
@@ -546,24 +725,42 @@ def extract_decompiled_type(uri: str) -> str | None:
 
 
 class TypeIndex:
-    """Lazy, mtime-cached map from C# type names to assembly/project names."""
+    """TTL-throttled, LRU-bounded map from C# type names to assembly/project names."""
 
     def __init__(self) -> None:
-        self._dll_cache: dict[Path, tuple[int, int, list[str]]] = {}
-        self._rich_cache: dict[Path, tuple[int, int, dict[str, ClrTypeInfo]]] = {}
         self._exact: dict[str, set[str]] = {}
         self._base: dict[str, set[str]] = {}
         self._short: dict[str, set[str]] = {}
         self._indexed_keys: tuple[tuple[str, Path, int, int], ...] = ()
+        self._last_check_ts: float = 0.0
+        self._last_input_keys: tuple[tuple[str, Path], ...] = ()
+        # Bounded LRU for single-type ClrTypeInfo entries (P0-2: ~0.05 MiB vs ~60 MiB!)
+        self._rich_lru: OrderedDict[tuple[Path, int, str], ClrTypeInfo | None] = OrderedDict()
 
-    def _refresh(self, project_dlls: dict[str, Path]) -> None:
+    def invalidate(self) -> None:
+        self._last_check_ts = 0.0
+
+    def _refresh(self, project_dlls: dict[str, Path], force: bool = False) -> None:
+        now = time.monotonic()
+        input_keys = tuple(sorted(project_dlls.items()))
+        # P0-3: Skip repeating 67+ stat() syscalls within TTL when the DLL set hasn't changed.
+        if (
+            not force
+            and self._indexed_keys
+            and input_keys == self._last_input_keys
+            and (now - self._last_check_ts) < _REFRESH_TTL_S
+        ):
+            return
+
         signature: list[tuple[str, Path, int, int]] = []
-        for proj, dll in sorted(project_dlls.items()):
+        for proj, dll in input_keys:
             try:
                 st = dll.stat()
             except OSError:
                 continue
             signature.append((proj, dll, st.st_mtime_ns, st.st_size))
+        self._last_check_ts = now
+        self._last_input_keys = input_keys
         sig_tuple = tuple(signature)
         if sig_tuple == self._indexed_keys:
             return
@@ -571,14 +768,8 @@ class TypeIndex:
         exact: dict[str, set[str]] = {}
         base: dict[str, set[str]] = {}
         short: dict[str, set[str]] = {}
-        for proj, dll, mtime_ns, size in sig_tuple:
-            cached = self._dll_cache.get(dll)
-            if cached and cached[0] == mtime_ns and cached[1] == size:
-                types = cached[2]
-            else:
-                types = read_typedefs(dll)
-                self._dll_cache[dll] = (mtime_ns, size, types)
-            for full_name in types:
+        for proj, dll, _mtime_ns, _size in sig_tuple:
+            for full_name in read_typedefs(dll):
                 exact.setdefault(full_name, set()).add(proj)
                 stripped = full_name.split("`", 1)[0]
                 if stripped != full_name:
@@ -640,7 +831,6 @@ class TypeIndex:
         if hits:
             return hits
 
-        # Fallback: unambiguous match by short type name
         short_key = clean.rsplit(".", 1)[-1]
         full_cands = self._short.get(short_key)
         if full_cands and len(full_cands) == 1:
@@ -652,22 +842,17 @@ class TypeIndex:
         return hits
 
     def get_type_info(self, dll_path: Path, full_type: str) -> ClrTypeInfo | None:
-        """Lazily parse rich ECMA-335 metadata for a single DLL and return `ClrTypeInfo`."""
+        """Lazily decode ONLY `full_type` from `dll_path` with bounded LRU caching."""
         try:
-            st = dll_path.stat()
+            mtime = dll_path.stat().st_mtime_ns
         except OSError:
             return None
-        cached = self._rich_cache.get(dll_path)
-        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-            table = cached[2]
-        else:
-            table = read_assembly_metadata(dll_path)
-            self._rich_cache[dll_path] = (st.st_mtime_ns, st.st_size, table)
-        if full_type in table:
-            return table[full_type]
-        # Generic arity fallback: e.g. NativeArray -> NativeArray`1
-        prefix = full_type + "`"
-        for k, v in table.items():
-            if k.startswith(prefix):
-                return v
-        return None
+        key = (dll_path, mtime, full_type)
+        if key in self._rich_lru:
+            self._rich_lru.move_to_end(key)
+            return self._rich_lru[key]
+        info = read_single_type_metadata(dll_path, full_type)
+        self._rich_lru[key] = info
+        if len(self._rich_lru) > _RICH_CACHE_MAX:
+            self._rich_lru.popitem(last=False)
+        return info

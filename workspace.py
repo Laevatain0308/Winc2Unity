@@ -16,6 +16,9 @@ AUTO_MAX_EDITABLE_FILES = 300
 _SLN_PROJ_RE = re.compile(
     r'^Project\("[^"]+"\)\s*=\s*"[^"]+",\s*"([^"]+\.csproj)"', re.M | re.I
 )
+_CSPROJ_ASM_RE = re.compile(r"<AssemblyName>\s*([^<\s][^<]*?)\s*</AssemblyName>")
+_CSPROJ_COMPILE_RE = re.compile(r'<Compile\b[^>]*\bInclude="([^"]+)"')
+_CSPROJ_PROJREF_RE = re.compile(r'<ProjectReference\b[^>]*\bInclude="([^"]+)"')
 
 
 def _strip_ns(tag: str) -> str:
@@ -103,14 +106,21 @@ class UnityWorkspace:
         self.editable_projects: set[str] = set()
         self.unity_version_short: str | None = None
         self._ref_dlls_cache: dict[str, Path] | None = None
+        self._dll_map_cache: dict[str, Path] | None = None
         self.refresh()
 
     def refresh(self) -> None:
         csproj_paths = projects(self.root)
         script_asm_dir = self.root / "Library" / "ScriptAssemblies"
-        assets_dir = self.root / "Assets"
-        packages_dir = self.root / "Packages"
-        pkg_cache_dir = self.root / "Library" / "PackageCache"
+        existing_dlls: dict[str, Path] = (
+            {p.stem: p for p in script_asm_dir.glob("*.dll")}
+            if script_asm_dir.is_dir()
+            else {}
+        )
+        root_str = str(self.root)
+        assets_prefix = root_str + os.sep + "Assets" + os.sep
+        packages_prefix = root_str + os.sep + "Packages" + os.sep
+        pkg_cache_prefix = root_str + os.sep + "Library" + os.sep + "PackageCache" + os.sep
 
         by_name: dict[str, ProjectInfo] = {}
         asm_map: dict[str, str] = {}
@@ -120,35 +130,35 @@ class UnityWorkspace:
 
         for csproj in csproj_paths:
             name = csproj.stem
-            tree = ET.parse(csproj)
-            root_el = tree.getroot()
-            asm_name = name
+            text = csproj.read_text(encoding="utf-8-sig", errors="replace")
+            asm_m = _CSPROJ_ASM_RE.search(text)
+            asm_name = asm_m.group(1).strip() if asm_m else name
+            proj_dir_str = str(csproj.parent)
+
             compile_files: list[Path] = []
-            proj_refs: list[str] = []
             has_editable_file = False
+            for raw_inc in _CSPROJ_COMPILE_RE.findall(text):
+                norm_inc = raw_inc.replace("\\", "/")
+                if os.path.isabs(norm_inc):
+                    full_str = os.path.normpath(norm_inc)
+                else:
+                    full_str = os.path.normpath(os.path.join(proj_dir_str, norm_inc))
+                is_ed = full_str.startswith(assets_prefix) or (
+                    full_str.startswith(packages_prefix)
+                    and not full_str.startswith(pkg_cache_prefix)
+                )
+                # P1-1: Resolve symlinks only for editable files (37 vs 4,916 lstats!).
+                resolved = Path(full_str).resolve() if is_ed else Path(full_str)
+                compile_files.append(resolved)
+                if is_ed:
+                    has_editable_file = True
 
-            for el in root_el.iter():
-                tag = _strip_ns(el.tag)
-                if tag == "AssemblyName" and el.text and el.text.strip():
-                    asm_name = el.text.strip()
-                elif tag == "Compile" and "Include" in el.attrib:
-                    raw = el.attrib["Include"].replace("\\", "/")
-                    p = Path(raw)
-                    resolved = (p if p.is_absolute() else (csproj.parent / p)).resolve()
-                    compile_files.append(resolved)
-                    if not has_editable_file:
-                        if resolved.is_relative_to(assets_dir) or (
-                            resolved.is_relative_to(packages_dir)
-                            and not resolved.is_relative_to(pkg_cache_dir)
-                        ):
-                            has_editable_file = True
-                elif tag == "ProjectReference" and "Include" in el.attrib:
-                    ref_stem = Path(el.attrib["Include"].replace("\\", "/")).stem
-                    proj_refs.append(ref_stem)
+            proj_refs = [
+                Path(ref_inc.replace("\\", "/")).stem
+                for ref_inc in _CSPROJ_PROJREF_RE.findall(text)
+            ]
 
-            dll_candidate = script_asm_dir / f"{asm_name}.dll"
-            dll_path = dll_candidate if dll_candidate.is_file() else None
-
+            dll_path = existing_dlls.get(asm_name)
             info = ProjectInfo(
                 name=name,
                 assembly_name=asm_name,
@@ -168,7 +178,6 @@ class UnityWorkspace:
 
         rev_deps: dict[str, set[str]] = {name: set() for name in by_name}
         for name, ref_set in deps.items():
-            # Keep only known editor project references in the graph.
             filtered = {r for r in ref_set if r in by_name}
             deps[name] = filtered
             for r in filtered:
@@ -182,6 +191,11 @@ class UnityWorkspace:
         self.editable_projects = editable
         self.unity_version_short = self._read_unity_version()
         self._ref_dlls_cache = None
+        self._dll_map_cache = {
+            name: info.dll_path
+            for name, info in by_name.items()
+            if info.dll_path is not None
+        }
 
     def _read_unity_version(self) -> str | None:
         pv = self.root / "ProjectSettings" / "ProjectVersion.txt"
@@ -236,11 +250,11 @@ class UnityWorkspace:
         return list(self.file_to_projects.get(resolved, ()))
 
     def dll_map(self, exclude: set[str] | frozenset[str] = frozenset()) -> dict[str, Path]:
-        return {
-            name: info.dll_path
-            for name, info in self.projects_by_name.items()
-            if name not in exclude and info.dll_path is not None and info.dll_path.is_file()
-        }
+        # P0-3: Return cached ScriptAssemblies map without 67 is_file() syscalls per call.
+        base = self._dll_map_cache or {}
+        if not exclude:
+            return dict(base)
+        return {name: path for name, path in base.items() if name not in exclude}
 
     def transitive_deps(self, name: str) -> set[str]:
         seen: set[str] = set()
