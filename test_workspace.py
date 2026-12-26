@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
+from completion import CompletionEnhancer, _camel_match_score, _compute_using_insertion
 from configure import configure
 from hover import (
     AnnotationStore,
@@ -403,6 +404,54 @@ class Phase2ProtocolAndMetadataTests(unittest.TestCase):
         self.assertEqual(cam.fields["Reflection"].constant, 16)
         mathf = meta["UnityEngine.Mathf"]
         self.assertEqual(mathf.methods["Clamp01"][0].modifiers, "public static")
+
+    def test_completion_camel_match_and_using_insertion(self):
+        self.assertIsNotNone(_camel_match_score("SRF", "ScriptableRendererFeature"))
+        self.assertIsNotNone(_camel_match_score("SB", "StringBuilder"))
+        self.assertIsNone(_camel_match_score("XYZ", "StringBuilder"))
+        self.assertLess(_camel_match_score("Cla", "Clamp"), _camel_match_score("Cla", "Clamp01"))
+
+        src = "using System;\nusing UnityEngine;\n\nclass Foo {}\n"
+        edit = _compute_using_insertion(src, "System.Text")
+        self.assertEqual(edit["range"]["start"]["line"], 2)
+        self.assertEqual(edit["newText"], "using System.Text;\n")
+
+    def test_completion_lifecycle_and_auto_using_and_rerank(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve() / "CompProj"
+        (root / "Assets").mkdir(parents=True)
+        (root / "Assets/Player.cs").write_text("class Player {}\n")
+        _write_csproj(root / "Assembly-CSharp.csproj", compiles=["Assets/Player.cs"])
+        (root / f"{root.name}.slnx").write_text('<Solution><Project Path="Assembly-CSharp.csproj"/></Solution>')
+        ws = UnityWorkspace(root)
+        enh = CompletionEnhancer(ws, TypeIndex(), TypeIndex(), AnnotationStore())
+
+        # 1. Unity MonoBehaviour lifecycle snippet in class body
+        src_mb = "using UnityEngine;\npublic class Player : MonoBehaviour\n{\n    void Awa\n}\n"
+        res_mb = enh.enhance({"isIncomplete": False, "items": []}, doc_text=src_mb, line=3, character=12)
+        awa = [x for x in res_mb["items"] if x["label"] == "Awake"]
+        self.assertEqual(len(awa), 1)
+        self.assertEqual(awa[0]["insertTextFormat"], 2)
+        self.assertTrue(awa[0]["data"]["_wincUnitySynthetic"])
+        self.assertIn("Awake()", awa[0]["insertText"])
+
+        # 2. Auto-using unimported BCL type + member/local ranking ahead of global class
+        src_body = "using UnityEngine;\npublic class Player : MonoBehaviour\n{\n    void Run() {\n        StringBuil\n    }\n}\n"
+        raw_items = [
+            {"label": "TrackedReference", "kind": 7},
+            {"label": "transform", "kind": 10},
+        ]
+        res_body = enh.enhance({"isIncomplete": True, "items": raw_items}, doc_text=src_body, line=4, character=18)
+        self.assertFalse(res_body["isIncomplete"])
+        sb = [x for x in res_body["items"] if x["label"] == "StringBuilder"]
+        self.assertEqual(len(sb), 1)
+        self.assertEqual(sb[0]["labelDetails"]["description"], "System.Text")
+        self.assertEqual(sb[0]["additionalTextEdits"][0]["newText"], "using System.Text;\n")
+        # transform (kind 10) must rank ahead of TrackedReference (kind 7)
+        tr_item = next(x for x in res_body["items"] if x["label"] == "transform")
+        cls_item = next(x for x in res_body["items"] if x["label"] == "TrackedReference")
+        self.assertLess(tr_item["sortText"], cls_item["sortText"])
 
 
 if __name__ == "__main__":

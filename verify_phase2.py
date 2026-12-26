@@ -459,6 +459,53 @@ def scenario_hover_enhancement_7_symbols(root: Path) -> None:
         )
 
 
+def scenario_typing_push_diag_and_completions(root: Path) -> None:
+    print("\n=== Scenario 7: auto mode — fast push diagnostics + Rider-grade completions ===")
+    with LspClient(root, "auto") as c:
+        d1, l1, src1 = c.open_file("Assets/MMD/Runtime/Animation/MmdSampler.cs")
+        d2, l2, src2 = c.open_file("Assets/MMD/Runtime/Animation/MmdAnimator.cs")
+        c.call("textDocument/hover", textDocument=d1, position=pos(l1, "Mathf.Clamp01", 9))
+
+        # 1. Member completion sets isIncomplete=False for 0ms local filtering in Winc
+        ln = next(i for i, s in enumerate(l1) if "Mathf.Clamp01" in s)
+        col_dot = l1[ln].index("Mathf.Clamp01") + 6
+        res_m, ms_m = c.call("textDocument/completion", textDocument=d1, position=dict(line=ln, character=col_dot))
+        assert res_m["isIncomplete"] is False and len(res_m["items"]) >= 50, res_m
+        print(f"  Member 'Mathf.' completion: {ms_m}ms, isIncomplete=False, count={len(res_m['items'])}")
+
+        # 2. Unimported auto-using completions (BCL + URP + CamelCase)
+        for ver, typed, expected_lbl, expected_ns in [
+            (2, "StringBuil", "StringBuilder", "System.Text"),
+            (3, "SRF", "ScriptableRendererFeature", "UnityEngine.Rendering.Universal"),
+        ]:
+            ins = f"            {typed}"
+            txt = "\n".join(l1[:ln] + [ins] + l1[ln:])
+            c.notify("textDocument/didChange", textDocument=dict(**d1, version=ver), contentChanges=[dict(text=txt)])
+            res, ms = c.call("textDocument/completion", textDocument=d1, position=dict(line=ln, character=len(ins)))
+            hit = next((x for x in res["items"] if x["label"] == expected_lbl), None)
+            assert hit is not None and expected_ns in str(hit.get("additionalTextEdits")), (typed, hit)
+            resolved, ms_r = c.call("completionItem/resolve", **hit)
+            assert resolved["label"] == expected_lbl
+            print(f"  Auto-using '{typed}' -> {expected_lbl} ({expected_ns}): {ms}ms (resolve {ms_r}ms)")
+
+        # 3. MonoBehaviour lifecycle snippet (`void Awa` -> Awake) + member priority (`tr` -> transform)
+        ln2 = next(i for i, s in enumerate(l2) if "void LateUpdate" in s)
+        txt_awa = "\n".join(l2[:ln2] + ["        void Awa"] + l2[ln2:])
+        c.notify("textDocument/didChange", textDocument=dict(**d2, version=2), contentChanges=[dict(text=txt_awa)])
+        res_awa, ms_awa = c.call("textDocument/completion", textDocument=d2, position=dict(line=ln2, character=16))
+        awa = next((x for x in res_awa["items"] if x["label"] == "Awake"), None)
+        assert awa is not None and awa.get("insertTextFormat") == 2 and "Awake()" in awa.get("insertText", ""), awa
+        print(f"  Unity lifecycle 'void Awa' -> Awake snippet: {ms_awa}ms")
+
+        txt_tr = "\n".join(l2[: ln2 + 2] + ["            tr"] + l2[ln2 + 2 :])
+        c.notify("textDocument/didChange", textDocument=dict(**d2, version=3), contentChanges=[dict(text=txt_tr)])
+        res_tr, ms_tr = c.call("textDocument/completion", textDocument=d2, position=dict(line=ln2 + 2, character=14))
+        tr_item = next(x for x in res_tr["items"] if x["label"] == "transform")
+        ref_item = next(x for x in res_tr["items"] if x["label"] == "TrackedReference")
+        assert tr_item["sortText"] < ref_item["sortText"], (tr_item, ref_item)
+        print(f"  Relevance rank 'tr' (transform < TrackedReference): OK ({ms_tr}ms)")
+
+
 def main() -> None:
     root = Path(sys.argv[1]).resolve()
     signal.signal(signal.SIGALRM, lambda *_: sys.exit("Phase 2 verification timed out"))
@@ -469,6 +516,7 @@ def main() -> None:
     scenario_direct_package_didopen(root)
     scenario_watched_file_project_sync(root)
     scenario_hover_enhancement_7_symbols(root)
+    scenario_typing_push_diag_and_completions(root)
     print("\nALL PHASE 2 SCENARIOS PASSED!")
 
 

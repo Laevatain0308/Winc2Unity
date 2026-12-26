@@ -21,10 +21,16 @@ MMD4Unity 的 Editor 视图共 92 个 `.csproj`、**4,916** 个 `.cs` 文件，�
    - **过期 / 缺失 DLL 保护**：若目标 DLL 不存在、早于其任一可编辑源码文件时间戳，或关联文件在编辑器中处于未保存脏状态，则自动回退为源码 `<ProjectReference>`，不复用过期元数据。实测中即捕获到一阶段 UI 测试触碰过的 `MmdSampler.cs` 新于 `Assembly-CSharp.dll`，自动避免了错误复用。
 2. **纯 Python ECMA-335 类型索引（[metadata.py](metadata.py)）**：
    - 仅在首次遇到 `csharp:` 反编译 URI 时按需解析 `Library/ScriptAssemblies/*.dll` 的 `TypeDef` 表（实测 67 个 DLL 共 8,965 个类型仅需 **16.0 ms**，按 `(mtime, size)` 缓存），零外部依赖、零启动开销。
-3. **按需晋升 LSP 编排代理（[proxy.py](proxy.py)）**：
+3. **非阻塞并发 LSP 编排代理（[proxy.py](proxy.py)）**：
+   - 采用非阻塞异步请求多路复用 + 线程池后处理，彻底消除 `semanticTokens`/`inlayHint`/`codeLens` 对打字态 `didChange` 与 `completion` 的队头阻塞；`$/cancelRequest` 在读取线程 0 ms 立即透传给子进程，及时中止过期分析。
+   - **60 ms 主动推送诊断**：对 Winc 隐藏 `diagnosticProvider` 避免 300 ms `EDIT_DELAY` 双轨拉取，改为在 `didChange` 后 60 ms 防抖（`didSave` 0 ms）异步拉取诊断并主动推送 `textDocument/publishDiagnostics`，实测错误上屏与清除从 ~1 秒降至 **~100–210 ms**；同时仍保留对显式 `textDocument/diagnostic` 请求的完整兼容。
    - 对比实测：`csharp-ls 0.28.0` 的 `workspace/didChangeConfiguration` 不触发重载，`workspace/didChangeWatchedFiles` 含内置 5 秒防抖（实测 5.61 秒）且会丢失未保存内存修改；代理层在需要晋升程序集时透明重启子进程 `csharp-ls` 并重放所有已打开文档（支持 UTF-16 中文与 Emoji 增量编辑），实测仅需 **2.0–2.4 秒** 且自动回收旧堆内存。
    - 晋升触发条件：打开延迟项目 `.cs` 文件（`didOpen`）；`definition` / `typeDefinition` 命中延迟项目类型时自动晋升并返回真实 `file://` 源码位置（对 `UnityEngine.*` 等无本地 `.csproj` 的引擎 DLL 过滤 `csharp:` URI 以保证 Winc 安全）；`references` / `implementation` / `prepareRename` / `rename` 先查询声明程序集，再按反向依赖闭包 `reverse_closure(decl) ∩ editable_projects` 自动补齐所有可能引用它的可编辑项目。
    - 顺带支持 `workspace/didChangeWatchedFiles` 监听 `.csproj` / `.sln` / `.slnx` 与新增删除 `.cs` 文件，实现自动同步而无需手动重启语言服务。
+5. **Unity & C# 补全增强（[completion.py](completion.py)）**：
+   - 在 `MonoBehaviour` / `ScriptableObject` / `Editor` 等类成员声明作用域自动提供 197 条 Unity 生命周期方法代码片段（如 `void Awa` → `Awake()` 完整方法体 + 官方说明）；
+   - 按首字母分桶索引 `.NET` 常用 BCL、`UnityEngine/Editor.CoreModule` 与全部 `Library/ScriptAssemblies/*.dll`，支持前缀及驼峰缩写（如 `StringBuil`、`SRF` → `ScriptableRendererFeature`）匹配未导入类型，通过 `additionalTextEdits` 自动插入 `using`；
+   - 按成员/局部符号优先重排 `sortText`（如 `transform` 排在全局类 `TrackedReference` 之前），对成员访问与完整结果设置 `isIncomplete: false` 以激活 Winc 0 ms 本地筛选，并清洗 `completionItem/resolve` 文档卡片。
 4. **Winc 专用 Hover 文档增强（[hover.py](hover.py) + [data/unity_annotations.json](data/unity_annotations.json)）**：
    - 严格适配 Winc `v0.3.1030` 悬停卡片的 4 种有效渲染元素（`csharp` 围栏代码块、`---` 分隔线、可点击 `[文](url)` 链接与列表），彻底剥离空描述参数（如 `- ``value``:`）与无效果的加粗/斜体/表格语法。
    - **零反编译、零重启补全**：对 `Assets/` 源码符号直接读定义处声明头、命名空间与程序集；对未晋升的 `Library/ScriptAssemblies/*.dll` 包符号按需从 `Library/PackageCache/` 对应 `.cs` 提取完整声明与 `///` 文档注释；对 `UnityEngine.*` / `UnityEditor.*` 核心 DLL 通过两级懒加载的 ECMA-335 元数据读取修饰符与枚举常量值（如 `CameraType.Reflection = 16`），全程不触发 `csharp-ls` 200–416 ms 的反编译与子进程重启。
@@ -60,6 +66,7 @@ MMD4Unity 的 Editor 视图共 92 个 `.csproj`、**4,916** 个 `.cs` 文件，�
 4. **`auto` 直接打开 `Library/PackageCache/` 源码**：`didOpen` 打开 URP 源码文件自动晋升并完成悬停（2.31 s）。
 5. **工程文件变更自动同步**：向 `workspace/didChangeWatchedFiles` 推送 `.csproj` 变更后 2.14 s 内完成工作区重扫与热切，无需重启外层语言服务。
 6. **7 类目标符号 + 生命周期 Hover 增强**：`Mathf.Clamp01`（含 `[Pure]`、无空 `Parameters:`、带 `6000.6` `ScriptReference`）、`Mathf.Clamp`（含完整参数与 `Returns:`）、`Curve`（完整 `public struct Curve` + `Assembly-CSharp` + `VmdAsset.cs` 链接）、`MmdOutlineRendererFeature`（完整继承链 + 摘要）、未晋升 URP DLL 符号 `ScriptableRendererFeature` 与 `EnqueuePass`（完整声明 + 包源码 `///` 摘要 + `Library/PackageCache` 源码链接）、`CameraType.Reflection`（含枚举值 `16` + 摘要 + `ScriptReference`）以及 `MmdAnimator.LateUpdate`（生命周期说明 + `ScriptReference`）全部通过，热 hover 中位数 **0.2–0.4 ms**，进程树总 RSS **400.4 MiB**。
+7. **实时编辑态推送诊断与补全增强**：并发发出 `semanticTokens/full` 与 `completion` 时无队头阻塞（`completion` 42.8 ms 先于 `semanticTokens` 70.3 ms 返回）；`didChange` 推送诊断错误恢复低至 **100.8 ms**；`Mathf.` 设置 `isIncomplete=false`；未导入 `StringBuil` / 驼峰 `SRF` 自动插入 `using`（28–118 ms，resolve 0.1 ms）；`MonoBehaviour` 内 `void Awa` 弹出 `Awake()` 代码片段（28.7 ms）；`tr` 将 `transform` 排在 `TrackedReference` 之前（66.9 ms）。
 
 ## 已知边界
 

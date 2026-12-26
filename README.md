@@ -15,7 +15,7 @@
 - **非 Unity C# 工程**直接 `exec` 运行原生 `csharp-ls` 默认发现。
 - **Unity 工程**由 [proxy.py](proxy.py) 编排运行：优先读取同名 `.sln`（无则 `.slnx`），仅使用工程内 `.csproj` 并排除 `.Player.csproj`；在 `.local/solutions/` 生成隔离的影子 `.csproj` 与 `Active.slnx`，将非活跃项目的 `<ProjectReference>` 改写为复用 `Library/ScriptAssemblies/*.dll`（含完整传递依赖闭包与过期/脏文件自动回退保护），不改写 Unity 原文件。
 - **按需加载与跨程序集正确性**：打开延迟项目源码、对包或延迟程序集符号执行 F12（通过 [metadata.py](metadata.py) 的纯 Python ECMA-335 类型索引反查所属 `.csproj`）或执行跨程序集引用查找 / 实现查找 / 重命名时，代理透明晋升所需程序集并重放未保存的 UTF-16 文档缓冲区；同时监听 `.csproj`/`.sln`/`.slnx` 与脚本增删实现自动同步。
-- **Hover 文档增强**：[hover.py](hover.py) 针对 Winc 悬停渲染规则清洗重排文档，结合 ECMA-335 元数据、包源码 `///` 懒解析与锁定开源注解（[data/unity_annotations.json](data/unity_annotations.json)，来源与许可证见 [data/NOTICE.md](data/NOTICE.md)），为源码、未晋升包 DLL 与 Unity 核心 API 补全完整声明、枚举值、`[Pure]`/`[NotNull]`、生命周期说明、`ScriptReference` 与可点击源码链接。
+- **Hover 与补全增强**：[hover.py](hover.py) 与 [completion.py](completion.py) 结合 ECMA-335 元数据、包源码 `///` 懒解析与锁定开源注解（[data/unity_annotations.json](data/unity_annotations.json)，来源与许可证见 [data/NOTICE.md](data/NOTICE.md)），为源码、未晋升包 DLL 与 Unity 核心 API 补全完整声明、枚举值、`[Pure]`/`[NotNull]`、Unity 生命周期片段、未导入类型自动 `using`、成员优先排序、`ScriptReference` 与源码链接；代理层采用非阻塞并发转发、0 ms `$/cancelRequest` 透传与 60 ms 主动推送诊断，降低编辑态延迟。
 
 可通过环境变量 `WINC_UNITY_LSP_MODE` 切换加载策略：
 - `auto`（默认）：包项目一律复用预编译 DLL 并按需晋升；小型用户工程直接加载全部 `Assets/` 项目，大型多 asmdef 工程自动按首个打开文件延迟加载非活跃用户项目。

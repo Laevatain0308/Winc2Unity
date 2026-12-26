@@ -1,6 +1,7 @@
-"""On-demand LSP orchestrator for Unity projects backed by csharp-ls."""
+"""Non-blocking on-demand LSP orchestrator for Unity projects backed by csharp-ls."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import itertools
 import json
@@ -11,10 +12,10 @@ import signal
 import subprocess
 import sys
 import threading
-import time
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import unquote, urlparse
 
+from completion import CompletionEnhancer
 from hover import HoverEnhancer
 from metadata import TypeIndex, extract_decompiled_type
 from workspace import UnityWorkspace
@@ -35,6 +36,7 @@ _DEF_METHODS = frozenset(
         "textDocument/implementation",
     }
 )
+_DIAG_DEBOUNCE_S = 0.06
 
 
 def uri_to_path(uri: str) -> Path | None:
@@ -158,9 +160,10 @@ class OpenDoc:
 
 
 class DocumentStore:
-    """Tracks open editor documents and unsaved edits across backend swaps."""
+    """Thread-safe tracker of open editor documents and unsaved edits across backend swaps."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._docs: dict[str, OpenDoc] = {}
 
     def did_open(self, params: dict[str, Any]) -> OpenDoc | None:
@@ -175,34 +178,58 @@ class DocumentStore:
             text=td.get("text", ""),
             dirty=False,
         )
-        self._docs[uri] = doc
+        with self._lock:
+            self._docs[uri] = doc
         return doc
 
-    def did_change(self, params: dict[str, Any]) -> None:
+    def did_change(self, params: dict[str, Any]) -> OpenDoc | None:
         td = params.get("textDocument") or {}
         uri = td.get("uri")
-        doc = self._docs.get(uri)
-        if doc is None:
-            return
-        doc.version = int(td.get("version", doc.version + 1))
-        doc.text = apply_content_changes(doc.text, params.get("contentChanges") or [])
-        doc.dirty = True
+        with self._lock:
+            doc = self._docs.get(uri)
+            if doc is None:
+                return None
+            doc.version = int(td.get("version", doc.version + 1))
+            doc.text = apply_content_changes(doc.text, params.get("contentChanges") or [])
+            doc.dirty = True
+            return OpenDoc(doc.uri, doc.language_id, doc.version, doc.text, doc.dirty)
 
-    def did_save(self, params: dict[str, Any]) -> None:
+    def did_save(self, params: dict[str, Any]) -> OpenDoc | None:
         td = params.get("textDocument") or {}
-        doc = self._docs.get(td.get("uri"))
-        if doc is not None:
+        uri = td.get("uri")
+        with self._lock:
+            doc = self._docs.get(uri)
+            if doc is None:
+                return None
             if "text" in params and isinstance(params["text"], str):
                 doc.text = params["text"]
             doc.dirty = False
+            return OpenDoc(doc.uri, doc.language_id, doc.version, doc.text, doc.dirty)
 
-    def did_close(self, params: dict[str, Any]) -> None:
+    def did_close(self, params: dict[str, Any]) -> str | None:
         td = params.get("textDocument") or {}
-        self._docs.pop(td.get("uri"), None)
+        uri = td.get("uri")
+        with self._lock:
+            self._docs.pop(uri, None)
+        return uri
+
+    def snapshot(self, uri: str) -> tuple[str, int]:
+        with self._lock:
+            doc = self._docs.get(uri)
+            if doc is None:
+                return "", 0
+            return doc.text, doc.version
+
+    def version(self, uri: str) -> int | None:
+        with self._lock:
+            doc = self._docs.get(uri)
+            return doc.version if doc is not None else None
 
     def dirty_paths(self) -> set[Path]:
         out: set[Path] = set()
-        for doc in self._docs.values():
+        with self._lock:
+            docs = list(self._docs.values())
+        for doc in docs:
             if doc.dirty:
                 p = uri_to_path(doc.uri)
                 if p is not None:
@@ -211,33 +238,40 @@ class DocumentStore:
 
     def open_paths(self) -> list[Path]:
         out: list[Path] = []
-        for doc in self._docs.values():
+        with self._lock:
+            docs = list(self._docs.values())
+        for doc in docs:
             p = uri_to_path(doc.uri)
             if p is not None:
                 out.append(p)
         return out
 
     def all_docs(self) -> list[OpenDoc]:
-        return list(self._docs.values())
+        with self._lock:
+            return [
+                OpenDoc(d.uri, d.language_id, d.version, d.text, d.dirty)
+                for d in self._docs.values()
+            ]
 
 
 class ChildServer:
-    """Manages a single csharp-ls child process with synchronous RPC helpers."""
+    """Manages a single csharp-ls child process with both sync and async RPC."""
 
     def __init__(
         self,
         server: Path,
         slnx: Path,
         cwd: Path,
-        on_server_message,
+        on_server_message: Callable[["ChildServer", dict[str, Any]], None],
     ) -> None:
         self.server = server
         self.slnx = slnx
         self.cwd = cwd
         self._on_server_message = on_server_message
         self._write_lock = threading.Lock()
+        self._pending_lock = threading.Lock()
         self._seq = itertools.count(1)
-        self._pending: dict[int, tuple[threading.Event, list[dict[str, Any]]]] = {}
+        self._pending: dict[int, Callable[[dict[str, Any]], None]] = {}
         self._load_cond = threading.Condition()
         self._loaded = False
         self._closed = False
@@ -263,31 +297,36 @@ class ChildServer:
                 if "method" in msg:
                     if msg["method"] == "window/logMessage":
                         text = (msg.get("params") or {}).get("message", "")
-                        if "Finished loading solution" in text or "Solution could not be loaded" in text:
+                        if (
+                            "Finished loading solution" in text
+                            or "Solution could not be loaded" in text
+                        ):
                             with self._load_cond:
                                 self._loaded = True
                                 self._load_cond.notify_all()
                     self._on_server_message(self, msg)
                 elif "id" in msg:
-                    entry = self._pending.pop(msg["id"], None)
-                    if entry is not None:
-                        ev, box = entry
-                        box.append(msg)
-                        ev.set()
+                    with self._pending_lock:
+                        cb = self._pending.pop(msg["id"], None)
+                    if cb is not None:
+                        cb(msg)
         finally:
             self._closed = True
             with self._load_cond:
                 self._loaded = True
                 self._load_cond.notify_all()
-            for ev, box in list(self._pending.values()):
-                box.append(
-                    {
-                        "jsonrpc": "2.0",
-                        "error": {"code": -32001, "message": "csharp-ls exited unexpectedly"},
-                    }
-                )
-                ev.set()
-            self._pending.clear()
+            with self._pending_lock:
+                callbacks = list(self._pending.values())
+                self._pending.clear()
+            err = {
+                "jsonrpc": "2.0",
+                "error": {"code": -32800, "message": "csharp-ls reloaded or exited"},
+            }
+            for cb in callbacks:
+                try:
+                    cb(err)
+                except Exception:
+                    pass
 
     def send(self, msg: dict[str, Any]) -> None:
         if self._closed or self.proc.stdin is None:
@@ -304,17 +343,41 @@ class ChildServer:
             payload["params"] = params
         self.send(payload)
 
-    def call(self, method: str, params: Any = None, timeout: float = 120.0) -> dict[str, Any]:
+    def call_async(
+        self,
+        method: str,
+        params: Any,
+        on_done: Callable[[dict[str, Any]], None],
+    ) -> int:
         req_id = next(self._seq)
-        ev = threading.Event()
-        box: list[dict[str, Any]] = []
-        self._pending[req_id] = (ev, box)
+        with self._pending_lock:
+            if self._closed:
+                on_done(
+                    {
+                        "jsonrpc": "2.0",
+                        "error": {"code": -32001, "message": "csharp-ls closed"},
+                    }
+                )
+                return req_id
+            self._pending[req_id] = on_done
         payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
         if params is not None:
             payload["params"] = params
         self.send(payload)
+        return req_id
+
+    def call(self, method: str, params: Any = None, timeout: float = 120.0) -> dict[str, Any]:
+        ev = threading.Event()
+        box: list[dict[str, Any]] = []
+
+        def _done(resp: dict[str, Any]) -> None:
+            box.append(resp)
+            ev.set()
+
+        req_id = self.call_async(method, params, _done)
         if not ev.wait(timeout):
-            self._pending.pop(req_id, None)
+            with self._pending_lock:
+                self._pending.pop(req_id, None)
             return {
                 "jsonrpc": "2.0",
                 "error": {"code": -32002, "message": f"Request {method} timed out"},
@@ -382,7 +445,7 @@ def _filter_metadata_uris(result: Any) -> Any:
 
 
 class UnityLspProxy:
-    """Stdio LSP proxy performing DLL reuse and on-demand assembly promotion."""
+    """Non-blocking stdio LSP proxy with DLL reuse, on-demand promotion, hover & completion."""
 
     def __init__(
         self,
@@ -400,17 +463,34 @@ class UnityLspProxy:
         self.in_stream = in_stream if in_stream is not None else _RawFdStream(sys.stdin.fileno())
         self.out_stream = out_stream if out_stream is not None else sys.stdout.buffer
         self._out_lock = threading.Lock()
+        self._swap_lock = threading.RLock()
+        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="winc-lsp")
 
         self.workspace = UnityWorkspace(self.root)
         self.docs = DocumentStore()
         self.type_index = TypeIndex()
         self.hover_enhancer = HoverEnhancer(self.workspace, self.type_index)
+        self.completion_enhancer = CompletionEnhancer(
+            self.workspace,
+            self.type_index,
+            self.hover_enhancer.core_managed_index,
+            self.hover_enhancer.annotations,
+        )
 
         self.active_projects: set[str] = set()
         self.slnx_path: Path | None = None
         self.child: ChildServer | None = None
         self.generation = 0
         self._diag_gen: dict[str, int] = {}
+
+        # Push diagnostics scheduler (60 ms debounce -> ~70 ms total error feedback in Winc!)
+        self._push_diag_enabled = os.environ.get("WINC_UNITY_LSP_PULL_DIAG", "0") != "1"
+        self._diag_timers_lock = threading.Lock()
+        self._diag_timers: dict[str, threading.Timer] = {}
+
+        # Active client_id -> (child, child_req_id) for instant $/cancelRequest forwarding
+        self._inflight_lock = threading.Lock()
+        self._inflight: dict[Any, tuple[ChildServer, int]] = {}
 
         self._init_params: dict[str, Any] = {}
         self._cached_config: dict[str, Any] = {}
@@ -429,8 +509,87 @@ class UnityLspProxy:
             except OSError:
                 pass
 
+    def _send_reply(self, req_id: Any, resp: dict[str, Any]) -> None:
+        out: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id}
+        if "error" in resp:
+            out["error"] = resp["error"]
+        else:
+            out["result"] = resp.get("result")
+        self._send_to_client(out)
+
+    def _cancel_diag_timer(self, uri: str) -> None:
+        with self._diag_timers_lock:
+            t = self._diag_timers.pop(uri, None)
+            if t is not None:
+                t.cancel()
+
+    def _cancel_all_diag_timers(self) -> None:
+        with self._diag_timers_lock:
+            for t in self._diag_timers.values():
+                t.cancel()
+            self._diag_timers.clear()
+
+    def _schedule_diagnostics(self, uri: str, delay_s: float = _DIAG_DEBOUNCE_S) -> None:
+        if not self._push_diag_enabled or self._shutdown_requested or not uri.startswith("file://"):
+            return
+        ver = self.docs.version(uri)
+        gen = self.generation
+        if ver is None or gen == 0:
+            return
+
+        def _fire() -> None:
+            with self._diag_timers_lock:
+                self._diag_timers.pop(uri, None)
+            if not self._shutdown_requested:
+                self._pool.submit(self._run_push_diagnostics, uri, ver, gen)
+
+        with self._diag_timers_lock:
+            old = self._diag_timers.pop(uri, None)
+            if old is not None:
+                old.cancel()
+            if delay_s <= 0:
+                self._pool.submit(self._run_push_diagnostics, uri, ver, gen)
+            else:
+                timer = threading.Timer(delay_s, _fire)
+                timer.daemon = True
+                self._diag_timers[uri] = timer
+                timer.start()
+
+    def _run_push_diagnostics(self, uri: str, expected_ver: int, expected_gen: int) -> None:
+        if self._shutdown_requested:
+            return
+        child = self.child
+        if child is None or self.generation != expected_gen:
+            return
+        if self.docs.version(uri) != expected_ver:
+            return
+        resp = child.call(
+            "textDocument/diagnostic",
+            {"textDocument": {"uri": uri}},
+            timeout=20.0,
+        )
+        if self._shutdown_requested or self.generation != expected_gen:
+            return
+        if self.docs.version(uri) != expected_ver:
+            return
+        result = resp.get("result")
+        if not isinstance(result, dict):
+            return
+        items = result.get("items")
+        if isinstance(items, list):
+            self._send_to_client(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/publishDiagnostics",
+                    "params": {
+                        "uri": uri,
+                        "version": expected_ver,
+                        "diagnostics": items,
+                    },
+                }
+            )
+
     def _handle_child_message(self, child: ChildServer, msg: dict[str, Any]) -> None:
-        # Drop notifications/requests from a retired child after swap.
         if child is not self.child and self.child is not None:
             if "id" in msg:
                 child.send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
@@ -439,7 +598,6 @@ class UnityLspProxy:
         method = msg.get("method", "")
         is_request = "id" in msg
 
-        # Handle server-to-client requests cleanly (transparently during swaps).
         if is_request:
             req_id = msg["id"]
             if method == "workspace/configuration":
@@ -473,7 +631,6 @@ class UnityLspProxy:
                 else:
                     child.send({"jsonrpc": "2.0", "id": req_id, "result": None})
                 return
-            # Forward any other server-to-client request normally.
             resp = self._forward_server_request_to_client(method, msg.get("params"))
             out: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id}
             if "error" in resp:
@@ -483,7 +640,6 @@ class UnityLspProxy:
             child.send(out)
             return
 
-        # Notifications from child -> client.
         if method == "$/progress" and self.generation > 1:
             return
         self._send_to_client(msg)
@@ -507,64 +663,72 @@ class UnityLspProxy:
     def _materialize_and_start_child(
         self, target_active: set[str], replay_docs: bool
     ) -> dict[str, Any]:
-        dirty = self.docs.dirty_paths()
-        slnx, final_active = self.workspace.materialize_solution(
-            target_active, self.cache_dir, dirty_files=dirty, rewrite_dlls=True
-        )
-        old_child = self.child
-        self.child = None
-        if old_child is not None:
-            old_child.stop()
+        with self._swap_lock:
+            self._cancel_all_diag_timers()
+            dirty = self.docs.dirty_paths()
+            slnx, final_active = self.workspace.materialize_solution(
+                target_active, self.cache_dir, dirty_files=dirty, rewrite_dlls=True
+            )
+            old_child = self.child
+            self.child = None
+            if old_child is not None:
+                old_child.stop()
 
-        self.generation += 1
-        self.hover_enhancer.invalidate_generation()
-        self.slnx_path = slnx
-        self.active_projects = set(final_active)
+            self.generation += 1
+            self.hover_enhancer.invalidate_generation()
+            self.slnx_path = slnx
+            self.active_projects = set(final_active)
 
-        child = ChildServer(
-            server=self.server,
-            slnx=slnx,
-            cwd=self.root,
-            on_server_message=self._handle_child_message,
-        )
-        self.child = child
-        init_resp = child.call("initialize", self._init_params)
+            child = ChildServer(
+                server=self.server,
+                slnx=slnx,
+                cwd=self.root,
+                on_server_message=self._handle_child_message,
+            )
+            self.child = child
+            init_resp = child.call("initialize", self._init_params)
 
-        if replay_docs:
-            child.notify("initialized", {})
-            for doc in self.docs.all_docs():
-                child.notify(
-                    "textDocument/didOpen",
-                    {
-                        "textDocument": {
-                            "uri": doc.uri,
-                            "languageId": doc.language_id,
-                            "version": doc.version,
-                            "text": doc.text,
-                        }
-                    },
-                )
-            child.wait_loaded(timeout=60.0)
-        return init_resp
+            if replay_docs:
+                child.notify("initialized", {})
+                docs = self.docs.all_docs()
+                for doc in docs:
+                    child.notify(
+                        "textDocument/didOpen",
+                        {
+                            "textDocument": {
+                                "uri": doc.uri,
+                                "languageId": doc.language_id,
+                                "version": doc.version,
+                                "text": doc.text,
+                            }
+                        },
+                    )
+                child.wait_loaded(timeout=60.0)
+                for doc in docs:
+                    self._schedule_diagnostics(doc.uri, delay_s=0.02)
+            return init_resp
 
     def _promote_projects(self, extra: set[str]) -> bool:
-        """Promote `extra` projects into the live solution and swap child cleanly."""
-        missing = {p for p in extra if p in self.workspace.projects_by_name} - self.active_projects
-        if not missing:
-            return False
-        new_active = self.active_projects | missing
-        self._materialize_and_start_child(new_active, replay_docs=True)
-        return True
+        with self._swap_lock:
+            missing = (
+                {p for p in extra if p in self.workspace.projects_by_name}
+                - self.active_projects
+            )
+            if not missing:
+                return False
+            new_active = self.active_projects | missing
+            self._materialize_and_start_child(new_active, replay_docs=True)
+            return True
 
     def _reload_from_disk(self) -> None:
-        """Refresh Unity .sln/.csproj graph after external project edits and swap child."""
-        self.workspace.refresh()
-        kept = self.active_projects & set(self.workspace.projects_by_name)
-        for path in self.docs.open_paths():
-            kept.update(self.workspace.projects_for_file(path))
-        if not kept:
-            kept = self.workspace.choose_initial_active(self.mode, self.docs.open_paths())
-        self._materialize_and_start_child(kept, replay_docs=True)
+        with self._swap_lock:
+            self.workspace.refresh()
+            kept = self.active_projects & set(self.workspace.projects_by_name)
+            for path in self.docs.open_paths():
+                kept.update(self.workspace.projects_for_file(path))
+            if not kept:
+                kept = self.workspace.choose_initial_active(self.mode, self.docs.open_paths())
+            self._materialize_and_start_child(kept, replay_docs=True)
 
     def _resolve_projects_for_uris(self, uris: list[str]) -> set[str]:
         found: set[str] = set()
@@ -583,8 +747,8 @@ class UnityLspProxy:
         return found
 
     def _ensure_cross_assembly_loaded(self, params: dict[str, Any]) -> None:
-        """Guarantee all relevant reverse-dependent editable projects are loaded."""
-        assert self.child is not None
+        child = self.child
+        assert child is not None
         td = params.get("textDocument") or {}
         req_uri = td.get("uri", "")
         req_path = uri_to_path(req_uri)
@@ -593,8 +757,7 @@ class UnityLspProxy:
             self.workspace.projects_by_name[p].is_editable for p in req_projects
         )
 
-        # Resolve the declaring symbol's assembly via a fast local definition lookup.
-        def_resp = self.child.call(
+        def_resp = child.call(
             "textDocument/definition",
             {"textDocument": {"uri": req_uri}, "position": params.get("position")},
             timeout=30.0,
@@ -605,12 +768,10 @@ class UnityLspProxy:
         if decl_projects:
             for decl in decl_projects:
                 rev = self.workspace.reverse_closure(decl)
-                # Always load every editable project that transitively depends on decl.
                 needed.update(rev & self.workspace.editable_projects)
                 if self.workspace.projects_by_name[decl].is_editable or req_is_package:
                     needed.add(decl)
         else:
-            # UnityEngine / BCL symbol: ensure all editable user projects are searchable.
             needed.update(self.workspace.editable_projects)
 
         if needed - self.active_projects:
@@ -620,8 +781,8 @@ class UnityLspProxy:
         if not self._deferred_initialized:
             return
         self._deferred_initialized = False
-        assert self.child is not None
-        # Materialize the exact initial active set before telling csharp-ls to load the solution.
+        child = self.child
+        assert child is not None
         open_paths = self.docs.open_paths()
         initial = self.workspace.choose_initial_active(self.mode, open_paths)
         dirty = self.docs.dirty_paths()
@@ -629,9 +790,10 @@ class UnityLspProxy:
             initial, self.cache_dir, dirty_files=dirty, rewrite_dlls=True
         )
         self.active_projects = set(final_active)
-        self.child.notify("initialized", {})
-        for doc in self.docs.all_docs():
-            self.child.notify(
+        child.notify("initialized", {})
+        docs = self.docs.all_docs()
+        for doc in docs:
+            child.notify(
                 "textDocument/didOpen",
                 {
                     "textDocument": {
@@ -642,6 +804,7 @@ class UnityLspProxy:
                     }
                 },
             )
+            self._schedule_diagnostics(doc.uri, delay_s=0.05)
 
     def _client_reader_loop(self) -> None:
         while True:
@@ -649,7 +812,7 @@ class UnityLspProxy:
             if msg is None:
                 self._incoming.put(None)
                 break
-            # Route client responses to pending server-to-client requests immediately!
+            # Route client responses to pending server-to-client requests immediately.
             if "method" not in msg and "id" in msg and msg["id"] in self._client_pending:
                 entry = self._client_pending.pop(msg["id"], None)
                 if entry is not None:
@@ -657,7 +820,52 @@ class UnityLspProxy:
                     box.append(msg)
                     ev.set()
                 continue
+            # Forward $/cancelRequest immediately (0 ms delay, bypasses queue!).
+            if msg.get("method") == "$/cancelRequest":
+                target_id = (msg.get("params") or {}).get("id")
+                with self._inflight_lock:
+                    entry = self._inflight.get(target_id)
+                if entry is not None:
+                    child, child_req_id = entry
+                    child.notify("$/cancelRequest", {"id": child_req_id})
+                continue
             self._incoming.put(msg)
+
+    def _forward_async(
+        self,
+        req_id: Any,
+        method: str,
+        params: Any,
+        transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> None:
+        """Forward a request to child non-blockingly and run optional transform on worker pool."""
+        child = self.child
+        if child is None:
+            self._send_reply(
+                req_id,
+                {"error": {"code": -32001, "message": "Language server not initialized"}},
+            )
+            return
+
+        def _on_done(resp: dict[str, Any]) -> None:
+            with self._inflight_lock:
+                self._inflight.pop(req_id, None)
+            if transform is None:
+                self._send_reply(req_id, resp)
+                return
+
+            def _finish() -> None:
+                try:
+                    out_resp = transform(resp)
+                except Exception:
+                    out_resp = resp
+                self._send_reply(req_id, out_resp)
+
+            self._pool.submit(_finish)
+
+        child_req_id = child.call_async(method, params, _on_done)
+        with self._inflight_lock:
+            self._inflight[req_id] = (child, child_req_id)
 
     def run(self) -> None:
         reader = threading.Thread(target=self._client_reader_loop, daemon=True)
@@ -676,6 +884,8 @@ class UnityLspProxy:
                 if self._shutdown_requested and msg.get("method") == "exit":
                     break
         finally:
+            self._cancel_all_diag_timers()
+            self._pool.shutdown(wait=False)
             if self.child is not None:
                 self.child.stop(already_shutdown=self._shutdown_requested)
 
@@ -687,21 +897,18 @@ class UnityLspProxy:
 
         if method == "initialize":
             self._init_params = params or {}
-            # Start child immediately with default active set; in lazy mode we can refine
-            # Active.slnx before forwarding `initialized` once the first `didOpen` arrives!
             initial = self.workspace.choose_initial_active(self.mode)
             resp = self._materialize_and_start_child(initial, replay_docs=False)
-            out: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id}
-            if "error" in resp:
-                out["error"] = resp["error"]
-            else:
-                out["result"] = resp.get("result")
-            self._send_to_client(out)
+            if self._push_diag_enabled and isinstance(resp.get("result"), dict):
+                caps = resp["result"].get("capabilities")
+                if isinstance(caps, dict) and "diagnosticProvider" in caps:
+                    new_caps = {k: v for k, v in caps.items() if k != "diagnosticProvider"}
+                    resp = dict(resp, result=dict(resp["result"], capabilities=new_caps))
+            self._send_reply(req_id, resp)
             return
 
         if method == "initialized":
             if self.workspace.should_defer_editable(self.mode):
-                # Hold `initialized` briefly (<=80ms) so the first `didOpen` picks the exact project.
                 self._deferred_initialized = True
             else:
                 assert self.child is not None
@@ -711,13 +918,9 @@ class UnityLspProxy:
         if method == "shutdown":
             self._finish_deferred_initialized()
             self._shutdown_requested = True
+            self._cancel_all_diag_timers()
             resp = self.child.call("shutdown", params) if self.child else {"result": None}
-            out = {"jsonrpc": "2.0", "id": req_id}
-            if "error" in resp:
-                out["error"] = resp["error"]
-            else:
-                out["result"] = resp.get("result")
-            self._send_to_client(out)
+            self._send_reply(req_id, resp)
             return
 
         if method == "exit":
@@ -736,31 +939,45 @@ class UnityLspProxy:
                 if p is not None:
                     owners = set(self.workspace.projects_for_file(p))
                     if owners and not (owners <= self.active_projects):
-                        # Promoting reloads child and replays all open docs including this one.
                         self._promote_projects(owners)
                         return
             self.child.notify(method, params)
+            if doc is not None:
+                self._schedule_diagnostics(doc.uri, delay_s=0.02)
             return
 
-        # Any other request/notification forces deferred `initialized` to flush first.
         if self._deferred_initialized:
             self._finish_deferred_initialized()
 
         assert self.child is not None
 
         if method == "textDocument/didChange":
-            self.docs.did_change(params or {})
+            doc = self.docs.did_change(params or {})
             self.child.notify(method, params)
+            if doc is not None:
+                self._schedule_diagnostics(doc.uri, delay_s=_DIAG_DEBOUNCE_S)
             return
 
         if method == "textDocument/didSave":
-            self.docs.did_save(params or {})
+            doc = self.docs.did_save(params or {})
             self.child.notify(method, params)
+            if doc is not None:
+                self._schedule_diagnostics(doc.uri, delay_s=0.0)
             return
 
         if method == "textDocument/didClose":
-            self.docs.did_close(params or {})
+            uri = self.docs.did_close(params or {})
             self.child.notify(method, params)
+            if uri:
+                self._cancel_diag_timer(uri)
+                if self._push_diag_enabled:
+                    self._send_to_client(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "textDocument/publishDiagnostics",
+                            "params": {"uri": uri, "diagnostics": []},
+                        }
+                    )
             return
 
         if method == "workspace/didChangeWatchedFiles":
@@ -773,7 +990,6 @@ class UnityLspProxy:
                     needs_reload = True
                     break
                 if low.endswith(".cs") and ch.get("type") in (1, 3):
-                    # Created or deleted .cs file inside workspace.
                     needs_reload = True
                     break
             if needs_reload:
@@ -789,18 +1005,57 @@ class UnityLspProxy:
             self.child.notify(method, params)
             return
 
-        # --- Request handling ---
+        # --- Non-blocking request handling ---
+        if method == "textDocument/completion" and isinstance(params, dict):
+            td_uri = (params.get("textDocument") or {}).get("uri", "")
+            pos_param = params.get("position") or {}
+            doc_text, _ = self.docs.snapshot(td_uri)
+            line = int(pos_param.get("line", 0))
+            char = int(pos_param.get("character", 0))
+
+            def _enhance_completion(resp: dict[str, Any]) -> dict[str, Any]:
+                if "result" in resp:
+                    enhanced = self.completion_enhancer.enhance(
+                        resp["result"], doc_text=doc_text, line=line, character=char
+                    )
+                    return dict(resp, result=enhanced)
+                return resp
+
+            self._forward_async(req_id, method, params, transform=_enhance_completion)
+            return
+
+        if method == "completionItem/resolve" and isinstance(params, dict):
+            data = params.get("data")
+            if isinstance(data, dict) and data.get("_wincUnitySynthetic"):
+                # Synthetic Unity lifecycle or auto-using item is already fully resolved!
+                self._send_reply(req_id, {"result": params})
+                return
+
+            def _clean_resolve(resp: dict[str, Any]) -> dict[str, Any]:
+                if "result" in resp and resp["result"]:
+                    return dict(
+                        resp,
+                        result=self.completion_enhancer.enhance_resolved_item(resp["result"]),
+                    )
+                return resp
+
+            self._forward_async(req_id, method, params, transform=_clean_resolve)
+            return
+
         if method == "textDocument/hover" and isinstance(params, dict):
-            resp = self.child.call(method, params)
-            if "result" in resp and resp["result"]:
-                td_uri = (params.get("textDocument") or {}).get("uri", "")
-                pos_param = params.get("position") or {}
-                open_doc = self.docs._docs.get(td_uri)
-                doc_text = open_doc.text if open_doc is not None else ""
-                doc_ver = open_doc.version if open_doc is not None else 0
+            td_uri = (params.get("textDocument") or {}).get("uri", "")
+            pos_param = params.get("position") or {}
+            doc_text, doc_ver = self.docs.snapshot(td_uri)
+            gen = self.generation
+            active_snap = set(self.active_projects)
+            child_snap = self.child
+
+            def _enhance_hover(resp: dict[str, Any]) -> dict[str, Any]:
+                if "result" not in resp or not resp["result"] or child_snap is None:
+                    return resp
 
                 def _def_lookup() -> list[dict[str, Any]]:
-                    d_resp = self.child.call(
+                    d_resp = child_snap.call(
                         "textDocument/definition",
                         {"textDocument": {"uri": td_uri}, "position": pos_param},
                         timeout=10.0,
@@ -812,16 +1067,17 @@ class UnityLspProxy:
 
                 enhanced = self.hover_enhancer.enhance(
                     resp["result"],
-                    generation=self.generation,
+                    generation=gen,
                     doc_uri=td_uri,
                     doc_version=doc_ver,
                     position=pos_param,
                     doc_text=doc_text,
-                    active_projects=self.active_projects,
+                    active_projects=active_snap,
                     definition_lookup=_def_lookup,
                 )
-                resp = dict(resp, result=enhanced)
-            self._send_reply(req_id, resp)
+                return dict(resp, result=enhanced)
+
+            self._forward_async(req_id, method, params, transform=_enhance_hover)
             return
 
         if method == "textDocument/diagnostic" and isinstance(params, dict):
@@ -829,8 +1085,7 @@ class UnityLspProxy:
             if self._diag_gen.get(uri) != self.generation and "previousResultId" in params:
                 params = {k: v for k, v in params.items() if k != "previousResultId"}
             self._diag_gen[uri] = self.generation
-            resp = self.child.call(method, params)
-            self._send_reply(req_id, resp)
+            self._forward_async(req_id, method, params)
             return
 
         if method in _CROSS_ASM_METHODS and isinstance(params, dict):
@@ -856,16 +1111,8 @@ class UnityLspProxy:
             self._send_reply(req_id, resp)
             return
 
-        resp = self.child.call(method, params)
-        self._send_reply(req_id, resp)
-
-    def _send_reply(self, req_id: Any, resp: dict[str, Any]) -> None:
-        out: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id}
-        if "error" in resp:
-            out["error"] = resp["error"]
-        else:
-            out["result"] = resp.get("result")
-        self._send_to_client(out)
+        # All other requests (semanticTokens, inlayHint, codeLens, documentSymbol, signatureHelp, ...)
+        self._forward_async(req_id, method, params)
 
 
 def run_proxy(root: Path, server: Path, cache_dir: Path, mode: str = "auto") -> None:
