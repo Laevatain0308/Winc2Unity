@@ -1,30 +1,58 @@
-"""Register the local launcher without replacing an existing C# provider."""
+"""Register local launchers without replacing existing language providers."""
 import argparse
 import json
-from pathlib import Path
 import os
 import tempfile
+from pathlib import Path
+
+MANAGED = {
+    "csharp": ("winc-unity-csharp-lsp", ("winc-unity-lsp",)),
+    "shaderlab": ("winc-unity-shader-lsp", ()),
+    "unity-hlsl": ("winc-unity-shader-lsp", ()),
+}
+
 
 def configure(path, remove=False):
-    command = {"command": str(Path(__file__).resolve().with_name("winc-unity-lsp"))}
+    base = Path(__file__).resolve().parent
+    desired = {lang: {"command": str(base / bin_name)} for lang, (bin_name, _) in MANAGED.items()}
+    allowed = {
+        lang: {desired[lang]["command"], *(str(base / old) for old in legacies)}
+        for lang, (_, legacies) in MANAGED.items()
+    }
+
     original = path.read_bytes()
     config = json.loads(original)
     lsp = config.setdefault("lsp", {})
     commands = lsp.setdefault("commands", {})
-    if any(k.lower() == "csharp" and (k != "csharp" or v != command) for k,v in commands.items()):
-        raise SystemExit("Existing C# provider left unchanged")
+
+    for lang in MANAGED:
+        for k, v in commands.items():
+            if k.lower() == lang:
+                cmd_val = v.get("command") if isinstance(v, dict) else None
+                if k != lang or cmd_val not in allowed[lang]:
+                    raise SystemExit(f"Existing {lang} provider left unchanged")
+
+    changed = False
     if remove:
-        if "csharp" not in commands:
-            return
-        del commands["csharp"]
-        if not commands:
+        for lang in MANAGED:
+            if lang in commands:
+                del commands[lang]
+                changed = True
+        if not commands and "commands" in lsp:
             del lsp["commands"]
+            changed = True
+        if not changed:
+            return
     else:
         if lsp.get("enabled") is False:
             raise SystemExit("Enable LSP in Winc before installing")
-        if "csharp" in commands:
+        for lang, spec in desired.items():
+            if commands.get(lang) != spec:
+                commands[lang] = spec
+                changed = True
+        if not changed:
             return
-        commands["csharp"] = command
+
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         tmp.write((json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode())
     try:
@@ -34,6 +62,7 @@ def configure(path, remove=False):
         os.replace(tmp.name, path)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

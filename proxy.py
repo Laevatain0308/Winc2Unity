@@ -204,7 +204,10 @@ class DocumentStore:
             doc = self._docs.get(uri)
             if doc is None:
                 return None
-            doc.version = int(td.get("version", doc.version + 1))
+            version = int(td.get("version", doc.version + 1))
+            if version <= doc.version:
+                return None
+            doc.version = version
             doc.text = apply_content_changes(doc.text, params.get("contentChanges") or [])
             doc.dirty = True
             return OpenDoc(doc.uri, doc.language_id, doc.version, doc.text, doc.dirty)
@@ -1347,8 +1350,8 @@ class UnityLspProxy:
 
         if method == "textDocument/didChange":
             doc = self.docs.did_change(params or {})
-            self.child.notify(method, params)
             if doc is not None:
+                self.child.notify(method, params)
                 self.completion_enhancer.history.observe(doc.uri, doc.version, doc.text)
                 self._schedule_diagnostics(doc.uri, delay_s=_DIAG_DEBOUNCE_S)
                 changes = params.get("contentChanges") or []
@@ -1360,8 +1363,6 @@ class UnityLspProxy:
                 if batch is None or "." in batch[2]:
                     self._local_filter = None
                 self._plan_completion(doc, changes)
-            else:
-                self._discard_prefetch()
             return
 
         if method == "textDocument/didSave":

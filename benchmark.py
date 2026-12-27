@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-LAUNCHER = Path(__file__).resolve().with_name("winc-unity-lsp")
+LAUNCHER = Path(__file__).resolve().with_name("winc-unity-csharp-lsp")
 
 
 def send(stream, **fields):

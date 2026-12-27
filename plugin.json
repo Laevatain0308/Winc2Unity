@@ -12,13 +12,21 @@
   "permissions": [
     {
       "kind": "process",
-      "command": "winc-unity-lsp"
+      "command": "winc-unity-csharp-lsp"
+    },
+    {
+      "kind": "process",
+      "command": "winc-unity-shader-lsp"
     }
   ],
   "requires": [
     {
-      "program": "winc-unity-lsp",
+      "program": "winc-unity-csharp-lsp",
       "message": "%require.lsp%"
+    },
+    {
+      "program": "winc-unity-shader-lsp",
+      "message": "%require.shaderLsp%"
     }
   ],
   "contributes": {
@@ -47,7 +55,17 @@
     "languageServers": [
       {
         "language": "csharp",
-        "command": "winc-unity-lsp",
+        "command": "winc-unity-csharp-lsp",
+        "platforms": ["macos"]
+      },
+      {
+        "language": "shaderlab",
+        "command": "winc-unity-shader-lsp",
+        "platforms": ["macos"]
+      },
+      {
+        "language": "unity-hlsl",
+        "command": "winc-unity-shader-lsp",
         "platforms": ["macos"]
       }
     ]

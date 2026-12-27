@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 
 from benchmark import read, send, tree_rss_mib
 
-LAUNCHER = Path(__file__).resolve().with_name("winc-unity-lsp")
+LAUNCHER = Path(__file__).resolve().with_name("winc-unity-csharp-lsp")
 
 
 class LspClient:

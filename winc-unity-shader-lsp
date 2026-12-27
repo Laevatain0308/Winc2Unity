@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in
+    /*) self=$link ;;
+    *) self="${self%/*}/$link" ;;
+  esac
+done
+base=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd -P)
+export DOTNET_ROOT="${DOTNET_ROOT:-/usr/local/share/dotnet}"
+export PATH="$DOTNET_ROOT:$PATH"
+export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
+
+if [ -z "${WINC_SHADER_OWNSELF:-}" ]; then
+  for cand in \
+    "$base/.tools/ownself/ShaderLab.LanguageServer.dll" \
+    "$base/.local/s0/own/src/ShaderLab.LanguageServer/bin/Release/net10.0/ShaderLab.LanguageServer.dll"
+  do
+    if [ -f "$cand" ]; then
+      export WINC_SHADER_OWNSELF="$cand"
+      break
+    fi
+  done
+fi
+
+bin="$base/shader-lsp/target/release/winc-unity-shader-lsp"
+if [ ! -x "$bin" ]; then
+  echo "winc-unity-shader-lsp binary not found at $bin (run: cargo build --release --manifest-path $base/shader-lsp/Cargo.toml)" >&2
+  exit 1
+fi
+exec "$bin" "$@"

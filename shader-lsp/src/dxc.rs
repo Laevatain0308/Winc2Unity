@@ -1,0 +1,556 @@
+use crate::protocol::{canonicalize_uri, Diagnostic, Range};
+use crate::shaderlab::{ShaderContext, ShaderStageKind};
+use crate::workspace::{normalize_path, UnityWorkspace};
+use regex::Regex;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+#[derive(Debug, Clone)]
+pub struct DxcJob {
+    pub uri: String,
+    pub path: PathBuf,
+    pub text: Arc<String>,
+    pub version: i64,
+    pub ticket: u64,
+    pub context: Option<ShaderContext>,
+    pub defines: BTreeMap<String, String>,
+    pub open_buffers: Arc<HashMap<PathBuf, Arc<String>>>,
+    pub debounce_ms: u64,
+}
+
+enum WorkerMsg {
+    Job(Box<DxcJob>),
+    ClearResolveCache,
+}
+
+#[derive(Default)]
+struct DxcIncludeCache {
+    /// Immutable headers under Library/PackageCache or Unity CGIncludes.
+    package_files: HashMap<PathBuf, Arc<String>>,
+    /// Project-local headers validated by (file_size, modified_time).
+    project_files: HashMap<PathBuf, (u64, SystemTime, Arc<String>)>,
+    /// Cached include path resolution: (base_dir_or_sentinel, normalized_spec) -> canonical path.
+    resolve_cache: HashMap<(PathBuf, String), Option<PathBuf>>,
+}
+
+impl DxcIncludeCache {
+    fn is_immutable_path(path: &Path) -> bool {
+        let s = path.to_string_lossy();
+        s.contains("/Library/PackageCache/") || s.contains("/CGIncludes/")
+    }
+
+    fn read_file(&mut self, canon: &Path) -> Option<Arc<String>> {
+        if Self::is_immutable_path(canon) {
+            if let Some(hit) = self.package_files.get(canon) {
+                return Some(Arc::clone(hit));
+            }
+            let content = Arc::new(fs::read_to_string(canon).ok()?);
+            self.package_files
+                .insert(canon.to_path_buf(), Arc::clone(&content));
+            return Some(content);
+        }
+
+        let meta = fs::metadata(canon).ok()?;
+        let len = meta.len();
+        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if let Some((c_len, c_mtime, c_text)) = self.project_files.get(canon) {
+            if *c_len == len && *c_mtime == mtime {
+                return Some(Arc::clone(c_text));
+            }
+        }
+        let content = Arc::new(fs::read_to_string(canon).ok()?);
+        self.project_files
+            .insert(canon.to_path_buf(), (len, mtime, Arc::clone(&content)));
+        Some(content)
+    }
+
+    fn clear_resolve_cache(&mut self) {
+        self.resolve_cache.clear();
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DxcResult {
+    pub uri: String,
+    pub version: i64,
+
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub struct DxcWorker {
+    tx: mpsc::Sender<WorkerMsg>,
+    latest_state: Arc<Mutex<HashMap<String, u64>>>,
+    next_ticket: u64,
+    pub available: bool,
+}
+
+impl DxcWorker {
+    pub fn spawn<F>(ws: UnityWorkspace, on_result: F) -> Self
+    where
+        F: Fn(DxcResult) + Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        let latest_state: Arc<Mutex<HashMap<String, u64>>> = Arc::new(Mutex::new(HashMap::new()));
+        let latest_clone = Arc::clone(&latest_state);
+        let available = ws
+            .dxc_library_dir
+            .as_ref()
+            .map(|d| d.join("libdxcompiler.dylib").is_file())
+            .unwrap_or(false);
+
+        thread::spawn(move || {
+            let compiler = ws
+                .dxc_library_dir
+                .as_deref()
+                .and_then(|dir| match UnityDxc::new(dir) {
+                    Ok(c) => Some(c),
+                    Err(e) => {
+                        eprintln!("[winc-shader-lsp] DXC init failed: {e}");
+                        None
+                    }
+                });
+
+            let mut cache = DxcIncludeCache::default();
+            let mut pending: HashMap<String, (Instant, Box<DxcJob>)> = HashMap::new();
+
+            loop {
+                let recv_res = if let Some(next_deadline) = pending.values().map(|(d, _)| *d).min()
+                {
+                    let wait = next_deadline.saturating_duration_since(Instant::now());
+                    if wait.is_zero() {
+                        match rx.try_recv() {
+                            Ok(m) => Ok(Some(m)),
+                            Err(mpsc::TryRecvError::Empty) => Ok(None),
+                            Err(mpsc::TryRecvError::Disconnected) => Err(()),
+                        }
+                    } else {
+                        match rx.recv_timeout(wait) {
+                            Ok(m) => Ok(Some(m)),
+                            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => Err(()),
+                        }
+                    }
+                } else {
+                    match rx.recv() {
+                        Ok(m) => Ok(Some(m)),
+                        Err(_) => Err(()),
+                    }
+                };
+
+                let Ok(first_opt) = recv_res else {
+                    break;
+                };
+
+                let enqueue = |msg: WorkerMsg,
+                               pending: &mut HashMap<String, (Instant, Box<DxcJob>)>,
+                               cache: &mut DxcIncludeCache| {
+                    match msg {
+                        WorkerMsg::ClearResolveCache => cache.clear_resolve_cache(),
+                        WorkerMsg::Job(job) => {
+                            let deadline = Instant::now() + Duration::from_millis(job.debounce_ms);
+                            pending.insert(job.uri.clone(), (deadline, job));
+                        }
+                    }
+                };
+
+                if let Some(msg) = first_opt {
+                    enqueue(msg, &mut pending, &mut cache);
+                }
+                while let Ok(more) = rx.try_recv() {
+                    enqueue(more, &mut pending, &mut cache);
+                }
+
+                let now = Instant::now();
+                let due_uris: Vec<String> = pending
+                    .iter()
+                    .filter(|(_, (deadline, _))| *deadline <= now)
+                    .map(|(u, _)| u.clone())
+                    .collect();
+
+                for uri in due_uris {
+                    let Some((_, job)) = pending.remove(&uri) else {
+                        continue;
+                    };
+                    if is_stale(&latest_clone, &job.uri, job.ticket) {
+                        continue;
+                    }
+                    let diagnostics = match &compiler {
+                        Some(dxc) => dxc.validate_job(&ws, &job, &mut cache),
+                        None => Vec::new(),
+                    };
+                    if is_stale(&latest_clone, &job.uri, job.ticket) {
+                        continue;
+                    }
+                    on_result(DxcResult {
+                        uri: job.uri,
+                        version: job.version,
+
+                        diagnostics,
+                    });
+                }
+            }
+        });
+
+        Self {
+            tx,
+            latest_state,
+            next_ticket: 0,
+            available,
+        }
+    }
+
+    pub fn schedule(&mut self, mut job: DxcJob) {
+        // A dependency edit or reopen may reuse both document and variant versions.
+        self.next_ticket += 1;
+        job.ticket = self.next_ticket;
+        if let Ok(mut guard) = self.latest_state.lock() {
+            guard.insert(job.uri.clone(), job.ticket);
+        }
+        let _ = self.tx.send(WorkerMsg::Job(Box::new(job)));
+    }
+
+    pub fn clear_resolve_cache(&self) {
+        let _ = self.tx.send(WorkerMsg::ClearResolveCache);
+    }
+
+    pub fn invalidate(&self, uri: &str) {
+        if let Ok(mut guard) = self.latest_state.lock() {
+            guard.remove(uri);
+        }
+    }
+}
+
+fn is_stale(latest: &Arc<Mutex<HashMap<String, u64>>>, uri: &str, ticket: u64) -> bool {
+    let Ok(guard) = latest.lock() else {
+        return false;
+    };
+    match guard.get(uri) {
+        Some(&current) => current != ticket,
+        None => true,
+    }
+}
+
+struct UnityDxc {
+    compiler: hassle_rs::DxcCompiler,
+    library: hassle_rs::DxcLibrary,
+    #[allow(dead_code)]
+    dxc: hassle_rs::wrapper::Dxc,
+    diag_re: Regex,
+}
+
+impl UnityDxc {
+    fn new(lib_dir: &Path) -> Result<Self, String> {
+        let lib_path = lib_dir.join(libloading::library_filename("dxcompiler"));
+        let dxc = hassle_rs::Dxc::new(Some(lib_path))
+            .map_err(|e| format!("hassle_rs::Dxc::new failed: {e}"))?;
+        let library = dxc
+            .create_library()
+            .map_err(|e| format!("create_library failed: {e}"))?;
+        let compiler = dxc
+            .create_compiler()
+            .map_err(|e| format!("create_compiler failed: {e}"))?;
+        let diag_re = Regex::new(r"(?m)^(.*?):(\d+):(\d+):\s*(error|warning|note):\s*(.*)$")
+            .expect("valid regex");
+        Ok(Self {
+            compiler,
+            library,
+            dxc,
+            diag_re,
+        })
+    }
+
+    fn validate_job(
+        &self,
+        ws: &UnityWorkspace,
+        job: &DxcJob,
+        cache: &mut DxcIncludeCache,
+    ) -> Vec<Diagnostic> {
+        let ext = job
+            .path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let (source, entry_point, profile) = if ext == "shader" {
+            let Some((hlsl_src, entry, stage)) =
+                extract_shaderlab_block_for_dxc(job.text.as_str(), job.context.as_ref())
+            else {
+                return Vec::new();
+            };
+            (hlsl_src, entry, stage_to_profile(stage))
+        } else {
+            let Some(ctx) = &job.context else {
+                // Standalone HLSL without an upstream Pass context: skip unless it defines a known entry
+                return Vec::new();
+            };
+            let Some(ep) = ctx.primary_entry() else {
+                return Vec::new();
+            };
+            let fname = job
+                .path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("shader.hlsl");
+            let mut src = String::with_capacity(job.text.len() + 128);
+            for pre in &ctx.preamble_includes {
+                src.push_str(&format!("#include \"{}\"\n", pre.display()));
+            }
+            if !src.is_empty() {
+                src.push_str(&format!("#line 1 \"{fname}\"\n"));
+            }
+            src.push_str(job.text.as_str());
+            (src, ep.name.clone(), stage_to_profile(ep.stage))
+        };
+
+        let Ok(blob) = self.library.create_blob_with_encoding_from_str(&source) else {
+            return Vec::new();
+        };
+
+        let file_name = job
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("shader.hlsl");
+
+        let defines_vec: Vec<(&str, Option<&str>)> = job
+            .defines
+            .iter()
+            .map(|(k, v)| (k.as_str(), Some(v.as_str())))
+            .collect();
+
+        let mut include_handler = MemoryIncludeHandler {
+            ws,
+            root_file: &job.path,
+            open_buffers: &job.open_buffers,
+            cache,
+            dir_stack: vec![job
+                .path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| ws.root.clone())],
+            visited_pragma_once: HashSet::new(),
+        };
+
+        let args = ["-HV 2018", "-Wno-ignored-attributes"];
+        let err_text = match self.compiler.compile(
+            &blob,
+            file_name,
+            &entry_point,
+            profile,
+            &args,
+            Some(&mut include_handler),
+            &defines_vec,
+        ) {
+            Ok(res) | Err((res, _)) => res
+                .get_error_buffer()
+                .ok()
+                .and_then(|eb| self.library.get_blob_as_string(&eb.into()).ok())
+                .unwrap_or_default(),
+        };
+
+        self.parse_diagnostics(&err_text, &job.path)
+    }
+
+    fn parse_diagnostics(&self, raw: &str, target_path: &Path) -> Vec<Diagnostic> {
+        if raw.trim().is_empty() {
+            return Vec::new();
+        }
+        let target_name = target_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let target_canon = canonicalize_uri(&format!("file://{}", target_path.display()));
+        let mut out = Vec::new();
+
+        for cap in self.diag_re.captures_iter(raw) {
+            let file_str = cap.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+            let line = cap
+                .get(2)
+                .and_then(|m| m.as_str().parse::<u32>().ok())
+                .unwrap_or(1)
+                .saturating_sub(1);
+            let col = cap
+                .get(3)
+                .and_then(|m| m.as_str().parse::<u32>().ok())
+                .unwrap_or(1)
+                .saturating_sub(1);
+            let level = cap.get(4).map(|m| m.as_str()).unwrap_or("error");
+            let msg = cap.get(5).map(|m| m.as_str()).unwrap_or("").trim();
+
+            if level == "note" {
+                continue;
+            }
+            // Unity's shader transpiler rewrites legacy DX9 `VFACE` to `SV_IsFrontFace` on SM4+/DXC.
+            if level == "warning" && msg.contains("-Wignored-attributes") && msg.contains("'VFACE'")
+            {
+                continue;
+            }
+
+            // Filter diagnostics to this file (DXC reports either bare filename or full/relative path)
+            let is_this_file = file_str == target_name
+                || file_str.ends_with(&format!("/{target_name}"))
+                || canonicalize_uri(&format!("file://{file_str}")) == target_canon;
+            if !is_this_file {
+                continue;
+            }
+
+            let severity = match level {
+                "error" => 1,
+                "warning" => 2,
+                _ => 3,
+            };
+            out.push(Diagnostic {
+                range: Range::new(line, col, line, col.saturating_add(1)),
+                severity: Some(severity),
+                source: Some("unity-dxc".to_string()),
+                message: msg.to_string(),
+            });
+        }
+        out
+    }
+}
+
+fn stage_to_profile(stage: ShaderStageKind) -> &'static str {
+    match stage {
+        ShaderStageKind::Vertex => "vs_6_0",
+        ShaderStageKind::Fragment => "ps_6_0",
+        ShaderStageKind::Compute => "cs_6_0",
+        ShaderStageKind::Geometry => "gs_6_0",
+        ShaderStageKind::Hull => "hs_6_0",
+        ShaderStageKind::Domain => "ds_6_0",
+    }
+}
+
+/// Extract the selected Pass's HLSLPROGRAM body from a `.shader` file, prepending blank lines
+/// (or `#line`) so DXC line numbers match the original `.shader` file 1:1.
+fn extract_shaderlab_block_for_dxc(
+    text: &str,
+    ctx: Option<&ShaderContext>,
+) -> Option<(String, String, ShaderStageKind)> {
+    let ctx = ctx?;
+    let ep = ctx.primary_entry()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let start = (ctx.block_start_line as usize).saturating_add(1);
+    let end = (ctx.block_end_line as usize).min(lines.len());
+    if start >= end {
+        return None;
+    }
+    let mut out = String::new();
+    for _ in 0..start {
+        out.push('\n');
+    }
+    for line in &lines[start..end] {
+        // Strip Unity-specific `#pragma` lines that DXC doesn't understand as warnings, keeping line numbers
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("#pragma ") {
+            out.push('\n');
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    Some((out, ep.name.clone(), ep.stage))
+}
+
+struct MemoryIncludeHandler<'a> {
+    ws: &'a UnityWorkspace,
+    root_file: &'a Path,
+    open_buffers: &'a HashMap<PathBuf, Arc<String>>,
+    cache: &'a mut DxcIncludeCache,
+    dir_stack: Vec<PathBuf>,
+    visited_pragma_once: HashSet<PathBuf>,
+}
+
+impl MemoryIncludeHandler<'_> {
+    fn resolve_cached(&mut self, norm: &str) -> Option<PathBuf> {
+        // 1. Absolute path (e.g. preamble includes)
+        let as_path = Path::new(norm);
+        if as_path.is_absolute() {
+            let key = (PathBuf::new(), norm.to_string());
+            if let Some(hit) = self.cache.resolve_cache.get(&key) {
+                return hit.clone();
+            }
+            let res = if as_path.is_file() {
+                let p = normalize_path(as_path);
+                Some(fs::canonicalize(&p).unwrap_or(p))
+            } else {
+                None
+            };
+            self.cache.resolve_cache.insert(key, res.clone());
+            return res;
+        }
+
+        // 2. Relative to current include directory stack (most recent first)
+        for dir in self.dir_stack.iter().rev() {
+            let key = (dir.clone(), norm.to_string());
+            if let Some(hit) = self.cache.resolve_cache.get(&key) {
+                if hit.is_some() {
+                    return hit.clone();
+                }
+                continue;
+            }
+            let cand = normalize_path(&dir.join(norm));
+            let res = if cand.is_file() {
+                Some(fs::canonicalize(&cand).unwrap_or(cand))
+            } else {
+                None
+            };
+            self.cache.resolve_cache.insert(key, res.clone());
+            if res.is_some() {
+                return res;
+            }
+        }
+
+        // 3. UnityWorkspace resolution (Packages/<pkg>, project root, Assets/, CGIncludes)
+        let ws_key = (self.root_file.to_path_buf(), format!("ws:{norm}"));
+        if let Some(hit) = self.cache.resolve_cache.get(&ws_key) {
+            return hit.clone();
+        }
+        let res = self
+            .ws
+            .resolve_include(self.root_file, norm)
+            .map(|p| fs::canonicalize(&p).unwrap_or(p));
+        self.cache.resolve_cache.insert(ws_key, res.clone());
+        res
+    }
+}
+
+impl hassle_rs::wrapper::DxcIncludeHandler for MemoryIncludeHandler<'_> {
+    fn load_source(&mut self, filename: String) -> Option<String> {
+        let norm = filename
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
+
+        let canon = self.resolve_cached(&norm)?;
+        let content_arc = self
+            .open_buffers
+            .get(&canon)
+            .cloned()
+            .or_else(|| self.cache.read_file(&canon))?;
+
+        if content_arc.contains("#pragma once") && !self.visited_pragma_once.insert(canon.clone()) {
+            return Some(String::new());
+        }
+        if let Some(parent) = canon.parent() {
+            if self.dir_stack.last().map(PathBuf::as_path) != Some(parent) {
+                self.dir_stack.push(parent.to_path_buf());
+            }
+        }
+        Some(content_arc.as_str().to_string())
+    }
+}
+
+#[test]
+fn diagnostics_reject_superseded_and_closed_jobs() {
+    let latest = Arc::new(Mutex::new(HashMap::from([("a".into(), 2)])));
+    assert!(is_stale(&latest, "a", 1));
+    assert!(!is_stale(&latest, "a", 2));
+    latest.lock().unwrap().remove("a");
+    assert!(is_stale(&latest, "a", 2));
+}

@@ -115,6 +115,14 @@ class IntegrationTests(unittest.TestCase):
             configure(self.config, remove)
         self.assertEqual(json.loads(self.config.read_text()), before)
 
+    def test_migrates_only_our_legacy_launcher(self):
+        old = str(Path(__file__).resolve().with_name("winc-unity-lsp"))
+        csharp = {"command": old}
+        self.config.write_text(json.dumps({"lsp": {"commands": {"csharp": csharp}}}))
+        configure(self.config)
+        saved = json.loads(self.config.read_text())["lsp"]["commands"]["csharp"]
+        self.assertEqual(saved["command"], str(Path(old).with_name("winc-unity-csharp-lsp")))
+
     def test_never_replaces_provider(self):
         original = '{"lsp":{"commands":{"csharp":"other"}}}'
         self.config.write_text(original)
@@ -617,6 +625,18 @@ class TypingTests(unittest.TestCase):
         self.proxy._pool.shutdown()
         self.assertEqual(self.child.call_async.call_count, 1)
         self.assertEqual(self.reply.call_args.args[1]["result"]["items"][0]["label"], "Bar")
+
+    def test_stale_change_cannot_overwrite_or_cancel_current_prefetch(self):
+        self.start_dot()
+        pending = self.proxy._prefetched
+        self.child.notify.reset_mock()
+        for version in (1, 2):
+            self.dispatch(dict(method="textDocument/didChange", params=dict(
+                textDocument=dict(uri="u", version=version), contentChanges=[dict(text="stale")])))
+        self.assertEqual(self.proxy.docs.snapshot("u"), ("foo.", 2))
+        self.assertIsNotNone(pending)
+        self.assertIs(self.proxy._prefetched, pending)
+        self.child.notify.assert_not_called()
 
     def test_prefetch_cancel_on_edit(self):
         self.start_dot()

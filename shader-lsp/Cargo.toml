@@ -1,0 +1,16 @@
+[package]
+name = "winc-unity-shader-lsp"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "winc-unity-shader-lsp"
+path = "src/main.rs"
+
+[dependencies]
+hassle-rs = "0.11.0"
+libloading = "0.8.8"
+regex = "1.10.4"
+serde = { version = "1.0.199", features = ["derive"] }
+serde_json = "1.0.116"
+url = "2.5.4"
