@@ -1,36 +1,59 @@
 # Winc2Unity
 
-本机已接入 Winc 0.3.1030 的 C# 语言服务。打开可信的 Unity 工程根目录，进入 `.cs` 文件即可使用。首次启用由 Winc 按工作区确认。MMD4Unity 已完成两阶段实测，详见 [第一阶段报告](Phase1.md) 与 [第二阶段报告](Phase2.md)。
+Winc2Unity 是面向 Winc 编辑器的 Unity 集成插件，通过声明式插件接入 Unity C#、ShaderLab 与 Unity HLSL 语言服务，并提供 ShaderLab、ComputeShader 与 Unity HLSL 语法定义和高亮。插件当前支持 macOS 上的 Unity 工程，打开可信工程根目录后即可在 `.cs`、`.shader`、`.hlsl`、`.compute`、`.cginc`、`.hlsli` 等文件中使用。
 
-ShaderLab 与 Unity HLSL 通过 [Shader LSP](shader-lsp/) 提供参数提示、补全、跳转和变体切换。候选语言服务器的实测结果与 Rust 选型见 [Shader S0](Shader-S0.md)。
+## Winc 适用性
 
-| 本机 Winc 的 VS Code 键位 | 用途 |
-|---|---|
-| ⌘I、Tab | 请求、接受补全 |
-| ⌘K 后 ⌘I | 显示文档 |
-| ⌘⇧Space | 在支持参数提示命令的 Winc 中显示或翻页查看重载 |
-| F12、⇧F12 | 转到定义、查找引用 |
-| ⌘⇧P → 重新启动语言服务器 | 手动重置语言服务状态 |
+本插件针对 Winc 的自定义分支（`Laevatain0308/Winc` 的 `custom` 分支，基于官方 Winc `dev` 分支）开发和验证；官方上游发行版的功能与协议可能不同，未做完整兼容性承诺。
 
-## 工作机制
+- **标准 LSP 能力**：C# 与 Shader 的主体功能通过标准语言服务器协议提供，包括补全、悬停、跳转、参数提示、语义着色和诊断。Winc 对声明式插件、`contributes.languageServers` 与 `textDocument/inactiveRegions` 的支持可承载这些基础能力。
+- **custom Winc 专属能力**：Shader 的「上下文」「变体」工具栏依赖 custom Winc 新增的 `winc/documentContext` 文档级上下文胶囊协议及 `winc.shader.*` 命令；参数提示的多重载分页展示、可配置补全防抖、双轴语义配色与扩展语义 token（如 `controlKeyword`）同样是 custom Winc 的编辑器侧增强。在不支持这些能力的官方发行版上，插件不会发送 `winc/documentContext`，Shader 会退回默认上下文，相关呈现与交互取决于 Winc 客户端的默认行为。
+- **版本要求**：插件清单 `plugin.json` 声明 `winc >= 0.3.1000`；如需完整的 Shader 上下文/变体切换体验，请搭配带 `winc/documentContext` 的 custom Winc 构建使用。
 
-[启动器](winc-unity-csharp-lsp) 调用 [workspace.py](workspace.py)，按 Winc 提供的工作目录识别 Unity 工程：
+## C# 语言服务
+
+[winc-unity-csharp-lsp](winc-unity-csharp-lsp) 调用 [workspace.py](workspace.py)，按 Winc 提供的工作目录识别 Unity 工程：
+
 - **非 Unity C# 工程**直接 `exec` 运行原生 `csharp-ls` 默认发现。
 - **Unity 工程**由 [proxy.py](proxy.py) 编排运行：优先读取同名 `.sln`（无则 `.slnx`），仅使用工程内 `.csproj` 并排除 `.Player.csproj`；在 `.local/solutions/` 生成隔离的影子 `.csproj` 与 `Active.slnx`，将非活跃项目的 `<ProjectReference>` 改写为复用 `Library/ScriptAssemblies/*.dll`（含完整传递依赖闭包与过期/脏文件自动回退保护），不改写 Unity 原文件。
 - **按需加载与跨程序集正确性**：打开延迟项目源码、对包或延迟程序集符号执行 F12（通过 [metadata.py](metadata.py) 的纯 Python ECMA-335 类型索引反查所属 `.csproj`）或执行跨程序集引用查找 / 实现查找 / 重命名时，代理透明晋升所需程序集并重放未保存的 UTF-16 文档缓冲区；同时监听 `.csproj`/`.sln`/`.slnx` 与脚本增删实现自动同步。
-- **Hover 与补全增强**：[hover.py](hover.py) 与 [completion.py](completion.py) 结合 ECMA-335 元数据、包源码 `///` 懒解析与锁定开源注解（[data/unity_annotations.json](data/unity_annotations.json)，来源与许可证见 [data/NOTICE.md](data/NOTICE.md)），为源码、未晋升包 DLL 与 Unity 核心 API 补全完整声明、枚举值、`[Pure]`/`[NotNull]`、Unity 生命周期片段、未导入类型自动 `using`、成员优先排序、`ScriptReference` 与源码链接；代理层采用非阻塞并发转发、0 ms `$/cancelRequest` 透传与 60 ms 主动推送诊断，降低编辑态延迟。
+- **Hover 与补全增强**：[hover.py](hover.py) 与 [completion.py](completion.py) 结合 ECMA-335 元数据、包源码 `///` 懒解析与锁定开源注解（[data/unity_annotations.json](data/unity_annotations.json)，来源与许可证见 [data/NOTICE.md](data/NOTICE.md)），为源码、未晋升包 DLL 与 Unity 核心 API 补全完整声明、枚举值、`[Pure]`/`[NotNull]`、Unity 生命周期片段、未导入类型自动 `using`、成员优先排序、`ScriptReference` 与源码链接；代理层采用非阻塞并发转发、0 ms `$/cancelRequest` 透传与 60 ms 主动推送诊断。
 
 可通过环境变量 `WINC_UNITY_LSP_MODE` 切换加载策略：
+
 - `auto`（默认）：包项目一律复用预编译 DLL 并按需晋升；小型用户工程直接加载全部 `Assets/` 项目，大型多 asmdef 工程自动按首个打开文件延迟加载非活跃用户项目。
 - `lazy`：强制仅加载首个打开文件所属程序集，其余程序集全部延迟加载并按需晋升。
 - `editable`：加载全部可编辑项目，延迟全部包项目。
-- `full`：第一阶段全量 Editor 解决方案基线模式（不经代理）。
+- `full`：全量 Editor 解决方案基线模式（不经代理）。
 
 用户配置中的 `lsp.commands.csharp` 是全局项。只对可信项目启用，MSBuild 会读取项目提供的构建逻辑。无需安装第三方 Winc 桥接包。安装位置需要保持不变，移动仓库前请先撤销登记。
 
-## 新环境安装
+## Shader LSP
 
-当前实现针对 macOS，依赖 `/usr/bin/python3`（3.9+）、.NET SDK 10 和 Winc 的标准 JSON 用户配置。当前机器已经完成安装，无需重复执行。
+ShaderLab 与 Unity HLSL 由 [winc-unity-shader-lsp](winc-unity-shader-lsp) 提供，核心实现在 [shader-lsp/](shader-lsp/)（Rust），支持 `.shader`、`.compute`、`.hlsl`、`.cginc`、`.hlsli` 等文件。
+
+- **上下文与变体**：索引 `.shader` 的 Pass、`#pragma vertex`/`fragment`/`kernel` 入口、`#pragma target` 与 `#pragma multi_compile`/`shader_feature` 关键字组，并递归收集 `#include_with_pragmas` 链上的关键字组、入口点和无条件 `#pragma target`。在 custom Winc 中，编辑器工具栏会显示「上下文」和「变体」胶囊：可指定 `Shader:Pass` 上下文、开关关键字组合、查看当前启用的宏与默认变体；切换后立即刷新非活动分支、语义着色、补全与导航。
+- **导航、悬停与补全**：支持 `#include`/`#include_with_pragmas` 路径跳转、`#pragma vertex`/`fragment`/`kernel` 入口函数跳转、嵌套 include 中的普通 HLSL 函数等符号跳转，以及关键字、pragma、结构成员补全、参数提示与悬停。当前上下文启用的关键字会按文档同步给语义后端，因此由头文件条件派生的宏（例如 `REQUIRES_VERTEX_SHADOW_COORD_INTERPOLATOR`、`MAIN_LIGHT_CALCULATE_SHADOWS`）也能在对应变体下正确解析；未启用对应宏时相关跳转与悬停返回空。
+- **语义着色与诊断**：按当前上下文与变体投影非活动区域，向 Winc 发送 `textDocument/inactiveRegions` 与 `winc/documentContext`；语义 token 按文档独立缓存，避免多标签互相污染。DXC 在后台校验当前 Shader 入口或 ShaderLab 块并只发布 `unity-dxc` 诊断；送入 DXC 前，ShaderLab 块、独立 HLSL 文档与嵌套 include 中的 `#include_with_pragmas` 会被改写为等长 `#include` 形式，保持行列偏移与引用文件的 pragma 语义。DXC 不可用时不发布 DXC 诊断，其余语言功能仍可工作。
+- **多标签隔离与性能**：每个打开文档独立维护上下文、启用关键字、投影文本和宏环境。只有文档或关键字状态变化时才同步给语义后端；切换变体只失效当前文档的分析缓存，其他标签页不受影响。宏签名未变化时不会重复发送宏同步请求，DXC 校验与分析请求异步执行，不阻塞编辑。
+
+DXC 成功验证当前 HLSL 后，代理通过内部 Hover 请求的可选字段 `activeMacroNames` 传递可能冲突的宏名。补丁只对绑定唯一、条件路径一致且无相关宏冲突的同文件结构体参数数值字段复用单文件结果；文档、依赖或变体重新调度后旧结果即失效。未完成验证、宏冲突、跨文件、缺少 DXC 等情况保留完整分析，Winc 无需识别该字段。
+
+## 常用键位
+
+| Winc 中的 VS Code 键位 | 用途 |
+|---|---|
+| ⌘I、Tab | 请求、接受补全 |
+| ⌘K 后 ⌘I | 显示文档 |
+| ⌘⇧Space | 显示或翻页查看重载（取决于 Winc 版本） |
+| F12、⇧F12 | 转到定义、查找引用 |
+| ⌘⇧P → 重新启动语言服务器 | 手动重置语言服务状态 |
+
+键位可在 Winc 的键位设置中调整。
+
+## 构建与安装
+
+插件当前面向 macOS，依赖 Python 3.9+、.NET SDK 10 与 Rust 工具链；Shader 的 Unity DXC 诊断依赖用户环境中的 Unity 编辑器及其 `libdxcompiler`。
 
 ```sh
 dotnet tool install csharp-ls --version 0.28.0 --tool-path "$PWD/.tools"
@@ -41,31 +64,8 @@ ln -s "$PWD/winc-unity-shader-lsp" /opt/homebrew/bin/winc-unity-shader-lsp
 ln -s "$PWD/winc-unity-csharp-lsp" /opt/homebrew/bin/winc-unity-csharp-lsp
 ```
 
-已有 shaderlab-ls 仓库时可跳过克隆，运行 `bash build_shader_backend.sh /path/to/shaderlab-ls`。脚本从固定提交 `dc7c622` 导出临时副本，在着色时复用解析和绑定结果，隔离悬停或跳转附加的依赖信息，构建到 `.tools/ownself/`。着色与字段悬停的后端改动保存在 `shader-lsp/shaderlab-ls.patch`。环境变量 `WINC_SHADER_OWNSELF` 优先于该目录，使用外部版本时请用 `python3 -B verify_shader_s1.py` 检查语义回归。
+已有 shaderlab-ls 仓库时可跳过克隆，运行 `bash build_shader_backend.sh /path/to/shaderlab-ls`。脚本从固定提交 `dc7c622` 导出临时副本并应用 [shader-lsp/shaderlab-ls.patch](shader-lsp/shaderlab-ls.patch)，构建到 `.tools/ownself/`。补丁包含语义 token 隔离、字段悬停快路径和按文档宏环境（`shaderlab.setDocumentMacros`）等 Winc2Unity 专用改动；`winc-unity-shader-lsp` 与 `.tools/ownself/` 按同一版本配套构建与发布，不针对其他 ownself 版本做兼容。环境变量 `WINC_SHADER_OWNSELF` 仅用于调试时显式指定包含同一补丁的 ownself 构建。
 
-Shader 代理只发布 Unity DXC 诊断，初始化时关闭语义后端的重复诊断。DXC 诊断依赖本机 Unity 安装。
+Shader 代理只发布 Unity DXC 诊断，初始化时关闭语义后端的重复诊断。当前上下文启用关键字会以 `definedMacros` 形式按文档同步给 ownself，未启用关键字按 ownself 编辑器关闭环境处理；切换变体、上下文或关闭文档时同步更新或清理，不会遗留到其他文档。
 
-DXC 成功验证当前 HLSL 后，代理通过内部 Hover 请求的可选字段 `activeMacroNames` 传递可能冲突的宏名。补丁只对绑定唯一、条件路径一致且无相关宏冲突的同文件结构体参数数值字段复用单文件结果。文档、依赖或变体重新调度后旧结果即失效。未完成验证、宏冲突、跨文件、缺少 DXC 等情况保留完整分析，首次查询可能较慢。Winc 无需识别该字段。
-
-以上示例假设 /opt/homebrew/bin 在 Winc 的 PATH 中。将仓库绝对路径加入 Winc 的 `plugins.dev` 后重开 Winc，按提示确认工作区的进程权限。已有用户级 C# 命令时，该命令优先。
-
-仅在沿用旧版直接登记方式时使用 `python3 configure.py`，它会迁移本仓库原启动器的绝对路径并保留其他提供者。移除旧版直接登记可运行以下命令并重启 Winc。
-
-```sh
-python3 configure.py --remove
-```
-
-## 复测
-
-```sh
-python3 -m unittest -v
-cargo test --manifest-path shader-lsp/Cargo.toml
-python3 verify_shader_s1.py
-python3 benchmark_shader_signatures.py
-python3 benchmark.py "$HOME/Documents/Unity/Project/MMD4Unity"
-WINC_UNITY_LSP_MODE=lazy python3 benchmark.py "$HOME/Documents/Unity/Project/MMD4Unity"
-python3 verify_phase2.py "$HOME/Documents/Unity/Project/MMD4Unity"
-python3 sample.py 60 > .local/usage-new.csv
-```
-
-协议测试固定针对本次 MMD4Unity 的样本和引用数，脚本变化后需要复核断言。所有测试均另起语言服务，编辑仅在内存中发生，不写入 Unity 工程文件。
+将仓库绝对路径加入 Winc 配置的 `plugins.dev` 后重新打开 Winc，按提示确认工作区的进程权限，即可通过 [plugin.json](plugin.json) 加载插件。插件声明的命令 `winc-unity-shader-lsp` 与 `winc-unity-csharp-lsp` 需要位于 Winc 可见的 PATH 中（示例使用 `/opt/homebrew/bin`，可按实际环境调整）。已有用户级 C# 命令时，该命令优先。
