@@ -2,7 +2,7 @@
 
 本机已接入 Winc 0.3.1030 的 C# 语言服务。打开可信的 Unity 工程根目录，进入 `.cs` 文件即可使用。首次启用由 Winc 按工作区确认。MMD4Unity 已完成两阶段实测，详见 [第一阶段报告](Phase1.md) 与 [第二阶段报告](Phase2.md)。
 
-ShaderLab 与 Unity HLSL 通过 [Shader LSP](shader-lsp/) 提供参数提示、补全、跳转和变体切换。
+ShaderLab 与 Unity HLSL 通过 [Shader LSP](shader-lsp/) 提供参数提示、补全、跳转和变体切换。候选语言服务器的实测结果与 Rust 选型见 [Shader S0](Shader-S0.md)。
 
 | 本机 Winc 的 VS Code 键位 | 用途 |
 |---|---|

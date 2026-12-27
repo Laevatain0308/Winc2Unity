@@ -1,0 +1,10 @@
+{"engine": "own", "document": 0, "alpha": false, "results": [{"completion": ["position"], "missing_error": null}, {"completion": ["position"], "missing_error": null}]}
+{"engine": "own", "document": 0, "alpha": true, "results": [{"completion": ["position", "uv"], "missing_error": null}, {"completion": ["position", "uv"], "missing_error": null}]}
+{"engine": "own", "document": 1, "alpha": false, "results": [{"completion": ["position"], "missing_error": null}, {"completion": ["position"], "missing_error": null}]}
+{"engine": "own", "document": 1, "alpha": true, "results": [{"completion": ["position", "uv"], "missing_error": null}, {"completion": ["position", "uv"], "missing_error": null}]}
+{"engine": "own", "document": 0, "alpha": false, "results": [{"completion": ["position"], "missing_error": null}, {"completion": ["position"], "missing_error": null}]}
+{"engine": "sense", "document": 0, "alpha": false, "results": [{"completion": ["position", "uv"], "missing_error": false}, {"completion": ["position", "uv"], "missing_error": false}]}
+{"engine": "sense", "document": 0, "alpha": true, "results": [{"completion": ["position", "uv"], "missing_error": true}, {"completion": ["position", "uv"], "missing_error": false}]}
+{"engine": "sense", "document": 1, "alpha": false, "results": [{"completion": ["position", "uv"], "missing_error": false}, {"completion": ["position", "uv"], "missing_error": false}]}
+{"engine": "sense", "document": 1, "alpha": true, "results": [{"completion": ["position", "uv"], "missing_error": false}, {"completion": ["position", "uv"], "missing_error": true}]}
+{"engine": "sense", "document": 0, "alpha": false, "results": [{"completion": ["position", "uv"], "missing_error": false}, {"completion": ["position", "uv"], "missing_error": false}]}

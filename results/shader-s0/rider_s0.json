@@ -1,0 +1,633 @@
+{
+  "S0Variant": {
+    "file": "Assets/S0Variant.shader",
+    "context_selected": null,
+    "initial_auto": {
+      "variant": "变体: 0 / 2",
+      "context": "",
+      "counts": [
+        "1"
+      ],
+      "problems": []
+    },
+    "states": [
+      {
+        "state": "OFF",
+        "keywords": {
+          "_ALPHATEST_ON": false,
+          "_PARALLAXMAP": false
+        },
+        "variant": "变体: 0 / 2",
+        "context": "",
+        "counts": [
+          "1"
+        ],
+        "problems": [
+          "局部变量 'output'必须先在所有路径中重新赋值，然后才被读取"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionCS  float4",
+            "__pragma",
+            "frag"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionCS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionCS"
+            },
+            "u": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.u"
+            },
+            "viewD": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.viewD"
+            }
+          }
+        }
+      },
+      {
+        "state": "A",
+        "keywords": {
+          "_ALPHATEST_ON": true,
+          "_PARALLAXMAP": false
+        },
+        "variant": "变体: 1 / 2",
+        "context": "",
+        "counts": [
+          "1",
+          "2"
+        ],
+        "problems": [
+          "无法解析符号's0Missing'",
+          "结构字段 'uv'从未被使用",
+          "局部变量 'test'从未被使用"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionCS  float4",
+            "uv  float2",
+            "__pragma",
+            "frag"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionCS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionCS"
+            },
+            "u": {
+              "popup_shown": true,
+              "top_candidates": [
+                "uv  float2"
+              ],
+              "accepted_line": "float4 _p = input.uv"
+            },
+            "viewD": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.viewD"
+            }
+          }
+        }
+      },
+      {
+        "state": "A+P",
+        "keywords": {
+          "_ALPHATEST_ON": true,
+          "_PARALLAXMAP": true
+        },
+        "variant": "变体: 2 / 2",
+        "context": "",
+        "counts": [
+          "1",
+          "3"
+        ],
+        "problems": [
+          "无法解析符号's0Missing'",
+          "结构字段 'uv'从未被使用",
+          "局部变量 'test'从未被使用"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionCS  float4",
+            "uv  float2",
+            "viewDirTS  float3",
+            "__pragma",
+            "frag"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionCS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionCS"
+            },
+            "u": {
+              "popup_shown": true,
+              "top_candidates": [
+                "uv  float2"
+              ],
+              "accepted_line": "float4 _p = input.uv"
+            },
+            "viewD": {
+              "popup_shown": true,
+              "top_candidates": [
+                "viewDirTS  float3"
+              ],
+              "accepted_line": "float4 _p = input.viewDirTS"
+            }
+          }
+        }
+      },
+      {
+        "state": "P",
+        "keywords": {
+          "_ALPHATEST_ON": false,
+          "_PARALLAXMAP": true
+        },
+        "variant": "变体: 1 / 2",
+        "context": "",
+        "counts": [
+          "1"
+        ],
+        "problems": [],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionCS  float4",
+            "__pragma",
+            "frag"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionCS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionCS"
+            },
+            "u": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.u"
+            },
+            "viewD": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.viewD"
+            }
+          }
+        },
+        "problems_note": "counts=['1'] (0 errors, 1 warning; clipboard capture empty on P transition)"
+      },
+      {
+        "state": "OFF_back",
+        "keywords": {
+          "_ALPHATEST_ON": false,
+          "_PARALLAXMAP": false
+        },
+        "variant": "变体: 0 / 2",
+        "context": "",
+        "counts": [
+          "1"
+        ],
+        "problems": [
+          "局部变量 'output'必须先在所有路径中重新赋值，然后才被读取"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionCS  float4",
+            "__pragma",
+            "frag"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionCS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionCS"
+            },
+            "u": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.u"
+            },
+            "viewD": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.viewD"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "S0Test": {
+    "file": "Assets/S0Test.hlsl",
+    "context_selected": "S0Include.shader:DepthOnly",
+    "initial_auto": {
+      "variant": "变体: 0 / 2",
+      "context": "上下文: 自动",
+      "counts": [
+        "1"
+      ],
+      "problems": []
+    },
+    "states": [
+      {
+        "state": "OFF",
+        "keywords": {
+          "_ALPHATEST_ON": false,
+          "_PARALLAXMAP": false
+        },
+        "variant": "变体: 0 / 2",
+        "context": "上下文: 自动",
+        "counts": [
+          "1"
+        ],
+        "problems": [
+          "局部变量 'output'必须先在所有路径中重新赋值，然后才被读取"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionCS  float4",
+            "__pragma",
+            "frag"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionCS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionCS"
+            },
+            "u": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.u"
+            },
+            "viewD": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.viewD"
+            }
+          }
+        }
+      },
+      {
+        "state": "A",
+        "keywords": {
+          "_ALPHATEST_ON": true,
+          "_PARALLAXMAP": false
+        },
+        "variant": "变体: 1 / 2",
+        "context": "上下文: 自动",
+        "counts": [
+          "1",
+          "1"
+        ],
+        "problems": [
+          "无法解析符号's0Missing'",
+          "局部变量 'test'从未被使用"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionCS  float4",
+            "uv  float2",
+            "__pragma",
+            "frag"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionCS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionCS"
+            },
+            "u": {
+              "popup_shown": true,
+              "top_candidates": [
+                "uv  float2"
+              ],
+              "accepted_line": "float4 _p = input.uv"
+            },
+            "viewD": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.viewD"
+            }
+          }
+        }
+      },
+      {
+        "state": "A+P",
+        "keywords": {
+          "_ALPHATEST_ON": true,
+          "_PARALLAXMAP": true
+        },
+        "variant": "变体: 2 / 2",
+        "context": "上下文: 自动",
+        "counts": [
+          "1",
+          "1"
+        ],
+        "problems": [
+          "无法解析符号's0Missing'",
+          "局部变量 'test'从未被使用"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionCS  float4",
+            "uv  float2",
+            "viewDirTS  float3",
+            "__pragma",
+            "frag"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionCS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionCS"
+            },
+            "u": {
+              "popup_shown": true,
+              "top_candidates": [
+                "uv  float2"
+              ],
+              "accepted_line": "float4 _p = input.uv"
+            },
+            "viewD": {
+              "popup_shown": true,
+              "top_candidates": [
+                "viewDirTS  float3"
+              ],
+              "accepted_line": "float4 _p = input.viewDirTS"
+            }
+          }
+        }
+      },
+      {
+        "state": "P",
+        "keywords": {
+          "_ALPHATEST_ON": false,
+          "_PARALLAXMAP": true
+        },
+        "variant": "变体: 1 / 2",
+        "context": "上下文: 自动",
+        "counts": [
+          "1"
+        ],
+        "problems": [
+          "局部变量 'output'必须先在所有路径中重新赋值，然后才被读取"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionCS  float4",
+            "__pragma",
+            "frag"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionCS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionCS"
+            },
+            "u": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.u"
+            },
+            "viewD": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.viewD"
+            }
+          }
+        }
+      },
+      {
+        "state": "OFF_back",
+        "keywords": {
+          "_ALPHATEST_ON": false,
+          "_PARALLAXMAP": false
+        },
+        "variant": "变体: 0 / 2",
+        "context": "上下文: 自动",
+        "counts": [
+          "1"
+        ],
+        "problems": [
+          "局部变量 'output'必须先在所有路径中重新赋值，然后才被读取"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionCS  float4",
+            "__pragma",
+            "frag"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionCS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionCS"
+            },
+            "u": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.u"
+            },
+            "viewD": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.viewD"
+            }
+          }
+        }
+      }
+    ],
+    "context_actual": "上下文: 自动 (S0Include.shader:DepthOnly)"
+  },
+  "MmdCommon": {
+    "file": "Assets/Classic/MmdCommon.hlsl",
+    "context_selected": "MmdClassic.shader:DepthOnly",
+    "initial_auto": {
+      "variant": "变体: 0 / 2",
+      "context": "上下文: 自动",
+      "counts": [
+        "1",
+        "9"
+      ],
+      "problems": []
+    },
+    "states": [
+      {
+        "state": "OFF",
+        "keywords": {
+          "_ALPHATEST_ON": false
+        },
+        "variant": "变体: 0 / 2",
+        "context": "上下文: 自动",
+        "counts": [
+          "1",
+          "9"
+        ],
+        "problems": [
+          "局部变量 'output'必须先在所有路径中重新赋值，然后才被读取",
+          "拼写错误: 在单词 'toon' 中",
+          "拼写错误: 在单词 'toon' 中",
+          "拼写错误: 在单词 'ALPHATEST' 中",
+          "拼写错误: 在单词 'Toon' 中",
+          "拼写错误: 在单词 'toon' 中",
+          "拼写错误: 在单词 'Atten' 中",
+          "拼写错误: 在单词 'NDCZ' 中",
+          "拼写错误: 在单词 'ALPHATEST' 中",
+          "拼写错误: 在单词 'ALPHATEST' 中"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionOS  float4",
+            "__pragma",
+            "MmdDepthVertex"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionOS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionOS"
+            },
+            "u": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.u"
+            }
+          }
+        }
+      },
+      {
+        "state": "A",
+        "keywords": {
+          "_ALPHATEST_ON": true
+        },
+        "variant": "变体: 1 / 2",
+        "context": "上下文: 自动",
+        "counts": [
+          "9"
+        ],
+        "problems": [
+          "拼写错误: 在单词 'toon' 中",
+          "拼写错误: 在单词 'toon' 中",
+          "拼写错误: 在单词 'ALPHATEST' 中",
+          "拼写错误: 在单词 'Toon' 中",
+          "拼写错误: 在单词 'toon' 中",
+          "拼写错误: 在单词 'Atten' 中",
+          "拼写错误: 在单词 'NDCZ' 中",
+          "拼写错误: 在单词 'ALPHATEST' 中",
+          "拼写错误: 在单词 'ALPHATEST' 中"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionOS  float4",
+            "uv  float2",
+            "__pragma",
+            "MmdDepthVertex"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionOS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionOS"
+            },
+            "u": {
+              "popup_shown": true,
+              "top_candidates": [
+                "uv  float2"
+              ],
+              "accepted_line": "float4 _p = input.uv"
+            }
+          }
+        }
+      },
+      {
+        "state": "OFF_back",
+        "keywords": {
+          "_ALPHATEST_ON": false
+        },
+        "variant": "变体: 0 / 2",
+        "context": "上下文: 自动",
+        "counts": [
+          "1",
+          "9"
+        ],
+        "problems": [
+          "局部变量 'output'必须先在所有路径中重新赋值，然后才被读取",
+          "拼写错误: 在单词 'toon' 中",
+          "拼写错误: 在单词 'toon' 中",
+          "拼写错误: 在单词 'ALPHATEST' 中",
+          "拼写错误: 在单词 'Toon' 中",
+          "拼写错误: 在单词 'toon' 中",
+          "拼写错误: 在单词 'Atten' 中",
+          "拼写错误: 在单词 'NDCZ' 中",
+          "拼写错误: 在单词 'ALPHATEST' 中",
+          "拼写错误: 在单词 'ALPHATEST' 中"
+        ],
+        "completion": {
+          "popup_shown": true,
+          "popup_items": [
+            "positionOS  float4",
+            "__pragma",
+            "MmdDepthVertex"
+          ],
+          "tab_accept": {
+            "pos": {
+              "popup_shown": true,
+              "top_candidates": [
+                "positionOS  float4"
+              ],
+              "accepted_line": "float4 _p = input.positionOS"
+            },
+            "u": {
+              "popup_shown": false,
+              "top_candidates": [],
+              "accepted_line": "float4 _p = input.u"
+            }
+          }
+        }
+      }
+    ],
+    "context_actual": "上下文: 自动 (MmdClassic.shader:DepthNormals)"
+  }
+}

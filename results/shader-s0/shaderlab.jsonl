@@ -1,0 +1,6 @@
+{"project": "MMD4Unity", "token": "MmdDepthVertex", "result": []}
+{"project": "MMD4Unity", "token": "MmdCommon.hlsl", "result": [{"uri": "<root>/Assets/MMD/Runtime/Rendering/Shaders/MmdCommon.hlsl", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}}]}
+{"project": "MMD4Unity", "token": "MmdClassicVertex", "result": []}
+{"project": "LaevatainRenderPipeline", "token": "DepthOnlyVertex", "result": []}
+{"project": "LaevatainRenderPipeline", "token": "DepthOnlyPass.hlsl", "result": [{"uri": "<root>/Assets/Scripts/Rendering/Shader/Common/DepthOnlyPass.hlsl", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}}]}
+{"project": "LaevatainRenderPipeline", "token": "CommonDepthOnlyKeywords.hlsl", "result": [{"uri": "<root>/Assets/Scripts/Rendering/ShaderLibrary/Common/CommonDepthOnlyKeywords.hlsl", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}}]}
