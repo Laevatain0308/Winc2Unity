@@ -121,6 +121,20 @@ impl DocState {
             .collect()
     }
 
+    fn defined_macros(&self) -> BTreeMap<String, i64> {
+        let mut defined: BTreeMap<String, i64> = self
+            .resolved_keywords()
+            .into_iter()
+            .filter_map(|(name, on)| on.then_some((name, 1)))
+            .collect();
+        if let Some(context) = self.active_context() {
+            if matches!(context.target, 20 | 25 | 30 | 35 | 40 | 45 | 46 | 50) {
+                defined.insert("SHADER_TARGET".to_string(), i64::from(context.target));
+            }
+        }
+        defined
+    }
+
     fn recompute_projection(&mut self) {
         let env = self.build_macro_env();
         self.projection = project_source(self.text.as_str(), &env, self.is_shaderlab());
@@ -401,6 +415,10 @@ impl Server {
                 own.sync_document(&doc.uri, &doc.language_id, &doc.projection.projected_text)
             {
                 eprintln!("[winc-shader-lsp] ownself sync failed: {e}");
+            }
+            let defined = doc.defined_macros();
+            if let Err(e) = own.sync_document_macros(&doc.uri, &defined) {
+                eprintln!("[winc-shader-lsp] ownself macro sync failed: {e}");
             }
         }
 
@@ -1509,7 +1527,7 @@ fn main() {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         let ws = UnityWorkspace::discover(&target);
-        let idx = ShaderIndex::build(&ws);
+        let mut idx = ShaderIndex::build(&ws);
         let ctxs = if target.is_file() {
             idx.contexts_for_file(&ws, &target)
         } else {

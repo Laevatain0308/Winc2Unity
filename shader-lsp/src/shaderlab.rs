@@ -184,6 +184,10 @@ pub struct ShaderIndex {
     pub file_includes: HashMap<PathBuf, Vec<IncludeRef>>,
     /// Any .hlsl / .cginc / .hlsli -> direct pragma keyword groups declared inside it
     pub file_pragmas: HashMap<PathBuf, Vec<KeywordGroup>>,
+    /// Any .hlsl / .cginc / .hlsli -> `#pragma vertex/fragment/...` entries declared inside it
+    pub file_entries: HashMap<PathBuf, Vec<EntryPoint>>,
+    /// Any .hlsl / .cginc / .hlsli -> highest `#pragma target` declared inside it
+    pub file_targets: HashMap<PathBuf, u32>,
     /// Any .hlsl / .cginc / .hlsli -> all upstream ShaderContexts that include it (directly or transitively)
     pub reverse_contexts: HashMap<PathBuf, Vec<ShaderContext>>,
 }
@@ -232,6 +236,8 @@ impl ShaderIndex {
         self.shader_blocks.remove(path);
         self.file_includes.remove(path);
         self.file_pragmas.remove(path);
+        self.file_entries.remove(path);
+        self.file_targets.remove(path);
         self.rebuild_reverse_contexts(ws);
         true
     }
@@ -294,9 +300,27 @@ impl ShaderIndex {
                 .get(canon)
                 .map(|old| old != &kws)
                 .unwrap_or(true);
-            let mut structural_changed = incs_changed || kws_changed;
+            let entries_changed = self
+                .file_entries
+                .get(canon)
+                .map(|old| old != &entries)
+                .unwrap_or(true);
+            let explicit_target = parse_unconditional_target(text);
+            let target_changed = self.file_targets.get(canon) != explicit_target.as_ref();
+            let mut structural_changed =
+                incs_changed || kws_changed || entries_changed || target_changed;
             self.file_includes.insert(canon.to_path_buf(), incs.clone());
             self.file_pragmas.insert(canon.to_path_buf(), kws.clone());
+            self.file_entries
+                .insert(canon.to_path_buf(), entries.clone());
+            match explicit_target {
+                Some(found) => {
+                    self.file_targets.insert(canon.to_path_buf(), found);
+                }
+                None => {
+                    self.file_targets.remove(canon);
+                }
+            }
             if ext == "compute" {
                 let block = ProgramBlock {
                     pass_name: "Compute".to_string(),
@@ -364,6 +388,7 @@ impl ShaderIndex {
                 let mut combined_includes: Vec<IncludeRef> = Vec::new();
                 let mut combined_groups: Vec<KeywordGroup> = Vec::new();
                 let mut combined_entries: Vec<EntryPoint> = Vec::new();
+                let mut combined_target = block.target;
 
                 for sb in &shared_blocks {
                     if sb.start_line < block.start_line {
@@ -385,6 +410,8 @@ impl ShaderIndex {
                                 target_path,
                                 &mut pragma_visited,
                                 &mut combined_groups,
+                                &mut combined_entries,
+                                &mut combined_target,
                             );
                         }
                     }
@@ -412,7 +439,7 @@ impl ShaderIndex {
                         pass_name: block.pass_name.clone(),
                         block_start_line: block.start_line,
                         block_end_line: block.end_line,
-                        target: block.target,
+                        target: combined_target,
                         entry_points: combined_entries.clone(),
                         keyword_groups: combined_groups.clone(),
                         preamble_includes: preceding_includes.clone(),
@@ -441,6 +468,8 @@ impl ShaderIndex {
         canon: &Path,
         visited: &mut HashSet<PathBuf>,
         out: &mut Vec<KeywordGroup>,
+        entries: &mut Vec<EntryPoint>,
+        target: &mut u32,
     ) {
         if !visited.insert(canon.to_path_buf()) {
             return;
@@ -449,13 +478,26 @@ impl ShaderIndex {
         if let Some(kws) = self.file_pragmas.get(canon) {
             out.extend(kws.clone());
         }
+        if let Some(found) = self.file_entries.get(canon) {
+            for entry in found {
+                if !entries
+                    .iter()
+                    .any(|e| e.name == entry.name && e.stage == entry.stage)
+                {
+                    entries.push(entry.clone());
+                }
+            }
+        }
+        if let Some(&found_target) = self.file_targets.get(canon) {
+            *target = (*target).max(found_target);
+        }
         let nested: Vec<PathBuf> = self
             .file_includes
             .get(canon)
             .map(|v| v.iter().filter_map(|i| i.resolved.clone()).collect())
             .unwrap_or_default();
         for p in nested {
-            self.collect_pragmas_recursive(ws, &p, visited, out);
+            self.collect_pragmas_recursive(ws, &p, visited, out, entries, target);
         }
     }
 
@@ -493,7 +535,7 @@ impl ShaderIndex {
     /// Return all ShaderContexts for a file.
     /// - For a `.shader` file, each non-shared Pass block is a context.
     /// - For a `.hlsl`/`.cginc` file, returns all upstream Pass contexts that include it.
-    pub fn contexts_for_file(&self, ws: &UnityWorkspace, path: &Path) -> Vec<ShaderContext> {
+    pub fn contexts_for_file(&mut self, ws: &UnityWorkspace, path: &Path) -> Vec<ShaderContext> {
         let canon = if self.shader_blocks.contains_key(path)
             || self.reverse_contexts.contains_key(path)
             || self.file_includes.contains_key(path)
@@ -510,7 +552,7 @@ impl ShaderIndex {
 
         if ext == "shader" || ext == "compute" {
             let mut out = Vec::new();
-            let Some(blocks) = self.shader_blocks.get(&canon) else {
+            let Some(blocks) = self.shader_blocks.get(&canon).cloned() else {
                 return out;
             };
             let shader_name = canon
@@ -526,19 +568,31 @@ impl ShaderIndex {
 
             for b in blocks.iter().filter(|b| !b.is_shared_include_block) {
                 let mut kws = Vec::new();
+                let mut ctx_entries = b.entry_points.clone();
+                let mut ctx_target = b.target;
+                let mut combined_includes: Vec<IncludeRef> = Vec::new();
                 for sb in &shared {
                     if sb.start_line < b.start_line {
                         kws.extend(sb.keyword_groups.clone());
+                        combined_includes.extend(sb.includes.clone());
                     }
                 }
                 kws.extend(b.keyword_groups.clone());
-                // Also merge direct include_with_pragmas
-                for inc in &b.includes {
+                combined_includes.extend(b.includes.clone());
+                // Merge pragmas from every `#include_with_pragmas` chain, including nested
+                // directives inside the referenced headers (lazily indexing them on demand).
+                let mut pragma_visited = HashSet::new();
+                for inc in &combined_includes {
                     if inc.with_pragmas {
                         if let Some(cp) = &inc.resolved {
-                            if let Some(fk) = self.file_pragmas.get(cp) {
-                                kws.extend(fk.clone());
-                            }
+                            self.collect_pragmas_recursive(
+                                ws,
+                                cp,
+                                &mut pragma_visited,
+                                &mut kws,
+                                &mut ctx_entries,
+                                &mut ctx_target,
+                            );
                         }
                     }
                 }
@@ -549,8 +603,8 @@ impl ShaderIndex {
                     pass_name: b.pass_name.clone(),
                     block_start_line: b.start_line,
                     block_end_line: b.end_line,
-                    target: b.target,
-                    entry_points: b.entry_points.clone(),
+                    target: ctx_target,
+                    entry_points: ctx_entries,
                     keyword_groups: kws,
                     preamble_includes: Vec::new(),
                 });
@@ -574,18 +628,28 @@ impl ShaderIndex {
 
     /// Find an entry point definition (`#pragma vertex/fragment/kernel <name>`) under cursor.
     pub fn find_pragma_entry_at(&self, path: &Path, pos: Position) -> Option<EntryPoint> {
-        let blocks = self.shader_blocks.get(path).or_else(|| {
-            let canon = fs::canonicalize(path).ok()?;
-            self.shader_blocks.get(&canon)
-        })?;
-        for b in blocks {
-            for e in &b.entry_points {
-                if e.line == pos.line
-                    && pos.character >= e.start_char
-                    && pos.character <= e.end_char
-                {
-                    return Some(e.clone());
+        let matches = |e: &EntryPoint| {
+            e.line == pos.line && pos.character >= e.start_char && pos.character <= e.end_char
+        };
+        let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let blocks = self
+            .shader_blocks
+            .get(path)
+            .or_else(|| self.shader_blocks.get(&canon));
+        if let Some(blocks) = blocks {
+            for b in blocks {
+                if let Some(entry) = b.entry_points.iter().find(|e| matches(e)) {
+                    return Some(entry.clone());
                 }
+            }
+        }
+        let entries = self
+            .file_entries
+            .get(path)
+            .or_else(|| self.file_entries.get(&canon));
+        if let Some(entries) = entries {
+            if let Some(entry) = entries.iter().find(|e| matches(e)) {
+                return Some(entry.clone());
             }
         }
         None
@@ -904,6 +968,32 @@ fn parse_shader_target(ver: &str) -> Option<u32> {
     }
 }
 
+/// 返回文件中最后一个无关键字的 `#pragma target N`；带关键字的条件 target 只影响
+/// 该关键字的变体，不作为基础 target 合并进上下文。
+fn parse_unconditional_target(text: &str) -> Option<u32> {
+    let mut found = None;
+    for raw_line in text.lines() {
+        let code = strip_line_comment(raw_line);
+        let trimmed = code.trim();
+        let Some(after_hash) = trimmed.strip_prefix('#') else {
+            continue;
+        };
+        let Some(rest) = after_hash.trim_start().strip_prefix("pragma") else {
+            continue;
+        };
+        if !rest.starts_with(|c: char| c.is_whitespace()) {
+            continue;
+        }
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        if tokens.len() == 2 && tokens[0] == "target" {
+            if let Some(parsed) = parse_shader_target(tokens[1]) {
+                found = Some(parsed);
+            }
+        }
+    }
+    found
+}
+
 fn extract_include_span(raw_line: &str) -> Option<(String, u32, u32)> {
     let open = raw_line.find('"').or_else(|| raw_line.find('<'))?;
     let close_ch = if raw_line.as_bytes()[open] == b'"' {
@@ -1098,5 +1188,77 @@ Shader "Test/Demo" {
         assert!(idx.update_file_canon(&ws, &path, v1));
         assert!(!idx.update_file_canon(&ws, &path, &v2_body_only));
         assert!(idx.update_file_canon(&ws, &path, &v3_pragma_changed));
+    }
+
+    #[test]
+    fn contexts_collect_nested_include_with_pragmas_keywords() {
+        let root = std::env::temp_dir().join(format!("winc-shader-pragmas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("Assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(
+            assets.join("Inner.hlsl"),
+            "#pragma multi_compile _ INNER_KEYWORD\n#pragma fragment InnerFrag\n",
+        )
+        .unwrap();
+        let outer = "#pragma target 4.5\n#pragma shader_feature_local OUTER_KEYWORD\n#pragma vertex OuterVert\n#include_with_pragmas \"Inner.hlsl\"\n";
+        std::fs::write(assets.join("Outer.hlsl"), outer).unwrap();
+        let shader = r#"
+Shader "Test/Demo" {
+    SubShader {
+        Pass {
+            Name "Forward"
+            HLSLPROGRAM
+            #pragma vertex V
+            #pragma fragment F
+            #include_with_pragmas "Outer.hlsl"
+            ENDHLSL
+        }
+    }
+}
+"#;
+        let shader_path = assets.join("Demo.shader");
+        std::fs::write(&shader_path, shader).unwrap();
+        let ws = UnityWorkspace {
+            root: root.clone(),
+            unity_version: None,
+            package_roots: HashMap::new(),
+            dxc_library_dir: None,
+            cg_includes_dir: None,
+        };
+        let mut idx = ShaderIndex::build(&ws);
+        let canon = fs::canonicalize(&shader_path).unwrap_or(shader_path);
+        let ctxs = idx.contexts_for_file(&ws, &canon);
+        assert_eq!(ctxs.len(), 1);
+        let keywords = ctxs[0].all_keywords();
+        assert!(
+            keywords.contains(&"OUTER_KEYWORD".to_string()),
+            "{keywords:?}"
+        );
+        assert!(
+            keywords.contains(&"INNER_KEYWORD".to_string()),
+            "{keywords:?}"
+        );
+        assert_eq!(ctxs[0].target, 45);
+        let entry = |stage, name| {
+            ctxs[0]
+                .entry_points
+                .iter()
+                .any(|e| e.stage == stage && e.name == name)
+        };
+        assert!(entry(ShaderStageKind::Vertex, "OuterVert"));
+        assert!(entry(ShaderStageKind::Fragment, "InnerFrag"));
+        let outer_canon = fs::canonicalize(assets.join("Outer.hlsl")).unwrap();
+        let found = idx
+            .find_pragma_entry_at(
+                &outer_canon,
+                Position {
+                    line: 2,
+                    character: 17,
+                },
+            )
+            .expect("vertex pragma in header");
+        assert_eq!(found.name, "OuterVert");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1,6 +1,199 @@
+diff --git a/src/ShaderLab.LanguageServer/Analysis/EntryDependencies.cs b/src/ShaderLab.LanguageServer/Analysis/EntryDependencies.cs
+index f19a9b4..f3bf58f 100644
+--- a/src/ShaderLab.LanguageServer/Analysis/EntryDependencies.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/EntryDependencies.cs
+@@ -4,6 +4,7 @@ using System.IO;
+ using System.Runtime.ExceptionServices;
+ using System.Threading;
+ using System.Threading.Tasks;
++using ShaderLab.Preprocessing;
+ using ShaderLab.Syntax.Hlsl;
+ using ShaderLab.Text;
+ using ShaderLab.Workspaces;
+@@ -19,9 +20,9 @@ namespace ShaderLab.LanguageServer.Analysis
+         public IReadOnlyList<string> Limitations { get; }
+         public static EntryDependencies Capture(DocumentAnalysis analysis, WorkspaceFileProvider provider, IncludeConfiguration configuration, CancellationToken token)
+         { return CaptureCore(analysis, provider, configuration, token, null, null, false); }
+-        internal static EntryDependencies Capture(DocumentAnalysis analysis, WorkspaceFileProvider provider, IncludeConfiguration configuration, CancellationToken token, EntryDependencies? previous, bool deferUnsupportedCompatibility = false)
+-        { return CaptureCore(analysis, provider, configuration, token, null, previous, deferUnsupportedCompatibility); }
+-        internal static EntryDependencies CaptureCore(DocumentAnalysis analysis, WorkspaceFileProvider provider, IncludeConfiguration configuration, CancellationToken token, Action<int>? entryPrepared, EntryDependencies? previous = null, bool deferUnsupportedCompatibility = false)
++        internal static EntryDependencies Capture(DocumentAnalysis analysis, WorkspaceFileProvider provider, IncludeConfiguration configuration, CancellationToken token, EntryDependencies? previous, bool deferUnsupportedCompatibility = false, IReadOnlyList<InitialMacroSeed>? documentMacros = null)
++        { return CaptureCore(analysis, provider, configuration, token, null, previous, deferUnsupportedCompatibility, documentMacros); }
++        internal static EntryDependencies CaptureCore(DocumentAnalysis analysis, WorkspaceFileProvider provider, IncludeConfiguration configuration, CancellationToken token, Action<int>? entryPrepared, EntryDependencies? previous = null, bool deferUnsupportedCompatibility = false, IReadOnlyList<InitialMacroSeed>? documentMacros = null)
+         {
+             DependencySnapshot snapshot = new DependencySnapshot(provider);
+             List<string> lexicalLimitations = new List<string>();
+@@ -134,7 +135,7 @@ namespace ShaderLab.LanguageServer.Analysis
+             {
+                 var segmentList = new[] { analysis.Hlsl.Lex.Source };
+                 var routed = FindReusable(analysis.Hlsl.Lex.Source.ContentSpan, segmentList)
+-                    ?? new RoutedHlslEntry(analysis.Hlsl.Lex.Source.ContentSpan, segmentList, analysis.Document.Uri, provider, configuration, snapshot, analysis.Source, token);
++                    ?? new RoutedHlslEntry(analysis.Hlsl.Lex.Source.ContentSpan, segmentList, analysis.Document.Uri, provider, configuration, snapshot, analysis.Source, token, documentMacros);
+                 CommitEntry(analysis.Hlsl.Lex.Source.ContentSpan, routed);
+             }
+             if (analysis.EntryPlans.Count >= 2 && entryPrepared == null)
+@@ -160,7 +161,7 @@ namespace ShaderLab.LanguageServer.Analysis
+                         Parallel.For(0, planCount, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = Math.Min(toBuild, Environment.ProcessorCount) }, i =>
+                         {
+                             if (results[i] != null) { return; }
+-                            results[i] = new RoutedHlslEntry(spans[i], segmentLists[i], analysis.Document.Uri, provider, configuration, snapshot, analysis.Source, token);
++                            results[i] = new RoutedHlslEntry(spans[i], segmentLists[i], analysis.Document.Uri, provider, configuration, snapshot, analysis.Source, token, documentMacros);
+                         });
+                     }
+                     catch (AggregateException aggregate)
+@@ -178,7 +179,7 @@ namespace ShaderLab.LanguageServer.Analysis
+                     for (int i = 0; i < planCount; i++)
+                     {
+                         if (results[i] == null)
+-                        { results[i] = new RoutedHlslEntry(spans[i], segmentLists[i], analysis.Document.Uri, provider, configuration, snapshot, analysis.Source, token); }
++                        { results[i] = new RoutedHlslEntry(spans[i], segmentLists[i], analysis.Document.Uri, provider, configuration, snapshot, analysis.Source, token, documentMacros); }
+                     }
+                 }
+                 for (int i = 0; i < planCount; i++) { CommitEntry(spans[i], results[i]); }
+@@ -190,7 +191,7 @@ namespace ShaderLab.LanguageServer.Analysis
+                     var span = plan.Program.ContentSpan;
+                     var segmentList = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Select(plan.Segments, segment => HlslSource.FromEmbedded(analysis.Source, segment)));
+                     var routed = FindReusable(span, segmentList)
+-                        ?? new RoutedHlslEntry(span, segmentList, analysis.Document.Uri, provider, configuration, snapshot, analysis.Source, token);
++                        ?? new RoutedHlslEntry(span, segmentList, analysis.Document.Uri, provider, configuration, snapshot, analysis.Source, token, documentMacros);
+                     CommitEntry(span, routed);
+                 }
+             }
+diff --git a/src/ShaderLab.LanguageServer/Analysis/GuardedEntry.cs b/src/ShaderLab.LanguageServer/Analysis/GuardedEntry.cs
+index 6d116e9..bea653c 100644
+--- a/src/ShaderLab.LanguageServer/Analysis/GuardedEntry.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/GuardedEntry.cs
+@@ -19,24 +19,27 @@ namespace ShaderLab.LanguageServer.Analysis
+         internal IReadOnlyList<InitialMacroSeed>? EffectiveInitialMacros { get; private set; }
+         public static GuardedEntry Build(HlslSource source, string uri, WorkspaceFileProvider provider, IncludeConfiguration configuration, CancellationToken cancellation = default, DependencySnapshot? dependencies = null)
+         { return BuildSegments(new[] { source }, uri, provider, configuration, cancellation, dependencies); }
+-        public static GuardedEntry BuildSegments(IEnumerable<HlslSource> segments, string uri, WorkspaceFileProvider provider, IncludeConfiguration configuration, CancellationToken cancellation = default, DependencySnapshot? dependencies = null)
++        public static GuardedEntry BuildSegments(IEnumerable<HlslSource> segments, string uri, WorkspaceFileProvider provider, IncludeConfiguration configuration, CancellationToken cancellation = default, DependencySnapshot? dependencies = null, IReadOnlyList<InitialMacroSeed>? documentOverrides = null)
+         {
+             var snapshot = dependencies ?? new DependencySnapshot(provider);
++            var effectiveConfiguration = documentOverrides == null || documentOverrides.Count == 0
++                ? configuration
++                : configuration.WithVariant(configuration.Variant.WithOverrides(documentOverrides));
+             var sources = segments.ToArray();
+             int? target = ProgramTargetEnvironment.Target(sources, cancellation, out bool hasIncludes);
+-            if (configuration.Variant.Overrides.Any(s => s.Name == "SHADER_TARGET")) { target = null; }
++            if (effectiveConfiguration.Variant.Overrides.Any(s => s.Name == "SHADER_TARGET")) { target = null; }
+             bool modifier = false;
+             GuardedPreprocessingResult Run(IEnumerable<InitialMacroSeed> seeds, Action<GuardedDirectiveObservation>? observe = null)
+             {
+-                return ProgramMetadataPreprocessor.Run(sources, uri, provider, configuration, snapshot, seeds, cancellation, observe,
++                return ProgramMetadataPreprocessor.Run(sources, uri, provider, effectiveConfiguration, snapshot, seeds, cancellation, observe,
+                     source => { if (target != null && ProgramTargetEnvironment.HasModifier(source, cancellation)) { modifier = true; } });
+             }
+             IReadOnlyList<InitialMacroSeed> initial;
+             GuardedPreprocessingResult? observedResult;
+-            try { (initial, observedResult) = ProgramVariantEnvironment.Build(sources, configuration, cancellation, Run); }
++            try { (initial, observedResult) = ProgramVariantEnvironment.Build(sources, effectiveConfiguration, cancellation, Run); }
+             catch (ProgramVariantEnvironment.ObservationFailed error) { return new GuardedEntry(error.Result, snapshot); }
+-            catch (ProgramMetadataTrace.BudgetExceeded error) { return new GuardedEntry(Run(configuration.Profile.InitialMacros).RejectEnvironment(error.Message, GuardedAnalysisStatus.BudgetExceeded), snapshot); }
+-            catch (ArgumentException error) { return new GuardedEntry(Run(configuration.Profile.InitialMacros).RejectEnvironment(error.Message), snapshot); }
++            catch (ProgramMetadataTrace.BudgetExceeded error) { return new GuardedEntry(Run(effectiveConfiguration.Profile.InitialMacros).RejectEnvironment(error.Message, GuardedAnalysisStatus.BudgetExceeded), snapshot); }
++            catch (ArgumentException error) { return new GuardedEntry(Run(effectiveConfiguration.Profile.InitialMacros).RejectEnvironment(error.Message), snapshot); }
+             var result = observedResult ?? Run(initial);
+             // An unseeded baseline must explore dependencies before target-based pruning.
+             // Excluded failure domains are not complete coverage, even for Definition.
+diff --git a/src/ShaderLab.LanguageServer/Analysis/RoutedHlslEntry.cs b/src/ShaderLab.LanguageServer/Analysis/RoutedHlslEntry.cs
+index f9ff3b4..20413c8 100644
+--- a/src/ShaderLab.LanguageServer/Analysis/RoutedHlslEntry.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/RoutedHlslEntry.cs
+@@ -21,11 +21,11 @@ namespace ShaderLab.LanguageServer.Analysis
+         private readonly TextSnapshot host;
+         private List<ComposedHlsl>? compatibility;
+         private readonly IReadOnlyList<InitialMacroSeed>? effectiveInitialMacros;
+-        public RoutedHlslEntry(TextSpan span, IEnumerable<HlslSource> segments, string uri, WorkspaceFileProvider provider, IncludeConfiguration configuration, DependencySnapshot snapshot, TextSnapshot host, CancellationToken cancellation)
++        public RoutedHlslEntry(TextSpan span, IEnumerable<HlslSource> segments, string uri, WorkspaceFileProvider provider, IncludeConfiguration configuration, DependencySnapshot snapshot, TextSnapshot host, CancellationToken cancellation, IReadOnlyList<InitialMacroSeed>? documentMacros = null)
+         {
+             Span = span; this.segments = segments.ToList().AsReadOnly(); this.uri = uri; this.provider = provider;
+             this.configuration = configuration; this.snapshot = snapshot; this.host = host;
+-            var guarded = GuardedEntry.BuildSegments(this.segments, uri, provider, configuration, cancellation, snapshot);
++            var guarded = GuardedEntry.BuildSegments(this.segments, uri, provider, configuration, cancellation, snapshot, documentMacros);
+             effectiveInitialMacros = guarded.EffectiveInitialMacros;
+             Preprocessing = guarded.Preprocessing;
+             Conditions = guarded.Preprocessing.Conditions;
+diff --git a/src/ShaderLab.LanguageServer/AnalysisProfileFeatures.cs b/src/ShaderLab.LanguageServer/AnalysisProfileFeatures.cs
+index df8d958..258a45b 100644
+--- a/src/ShaderLab.LanguageServer/AnalysisProfileFeatures.cs
++++ b/src/ShaderLab.LanguageServer/AnalysisProfileFeatures.cs
+@@ -1,3 +1,5 @@
++using System;
++using System.Collections.Generic;
+ using System.Text.Json;
+ using System.Threading;
+ using System.Threading.Tasks;
+@@ -13,6 +15,51 @@ namespace ShaderLab.LanguageServer
+         private string profileSource = "default";
+         private EditorAnalysisVariant analysisVariant = EditorAnalysisVariant.Editor;
+         private bool variantExplicit;
++        private readonly Dictionary<string, IReadOnlyList<InitialMacroSeed>> documentMacros = new Dictionary<string, IReadOnlyList<InitialMacroSeed>>(StringComparer.Ordinal);
++
++        internal Task<JsonElement> SetDocumentMacros(JsonElement parameters, CancellationToken token)
++        {
++            token.ThrowIfCancellationRequested();
++            JsonElement arguments = Property(parameters, "arguments");
++            if (arguments.ValueKind != JsonValueKind.Array || arguments.GetArrayLength() != 1) { throw new RpcInvalidParamsException(); }
++            JsonElement request = arguments[0];
++            RequireObject(request);
++            string uri = UriOf(request);
++            if (Documents.Get(uri) == null) { throw new RpcInvalidParamsException(); }
++            JsonElement defined = Property(request, "definedMacros");
++            if (defined.ValueKind != JsonValueKind.Object) { throw new RpcInvalidParamsException(); }
++            IReadOnlyList<InitialMacroSeed> seeds;
++            try
++            {
++                using var settings = JsonDocument.Parse("{\"definedMacros\":" + defined.GetRawText() + "}");
++                seeds = EditorAnalysisVariant.Parse(settings.RootElement).Overrides;
++            }
++            catch (Exception error) when (error is ArgumentException || error is InvalidOperationException || error is FormatException)
++            { throw new RpcInvalidParamsException(); }
++            documentMacros.TryGetValue(uri, out IReadOnlyList<InitialMacroSeed>? current);
++            bool changed = !SameMacros(current, seeds);
++            if (changed)
++            {
++                if (seeds.Count == 0) { documentMacros.Remove(uri); } else { documentMacros[uri] = seeds; }
++                analyses.InvalidateAttachments(uri);
++                dependencyCaptures.Remove(uri);
++                capturedAnalyses.Remove(uri);
++                entryDependencies.Remove(uri);
++                captureMetrics.Remove(uri);
++            }
++            return Empty();
++        }
++
++        private static bool SameMacros(IReadOnlyList<InitialMacroSeed>? left, IReadOnlyList<InitialMacroSeed> right)
++        {
++            if (left == null) { return right.Count == 0; }
++            if (left.Count != right.Count) { return false; }
++            for (int i = 0; i < left.Count; i++)
++            {
++                if (left[i].Name != right[i].Name || left[i].State != right[i].State || left[i].Value != right[i].Value) { return false; }
++            }
++            return true;
++        }
+ 
+         private void WriteProfileStatus(Utf8JsonWriter writer, bool applied)
+         {
+diff --git a/src/ShaderLab.LanguageServer/LanguageFeatures.cs b/src/ShaderLab.LanguageServer/LanguageFeatures.cs
+index 4aa7c7b..83ad4cb 100644
 --- a/src/ShaderLab.LanguageServer/LanguageFeatures.cs
 +++ b/src/ShaderLab.LanguageServer/LanguageFeatures.cs
-@@ -147,7 +147,9 @@
+@@ -66,9 +66,10 @@ namespace ShaderLab.LanguageServer
+             if (includeConfiguration != null && (!dependencyCaptures.ContainsKey(document.Uri) || !ReferenceEquals(capturedAnalyses.GetValueOrDefault(document.Uri), analysis)))
+             {
+                 EntryDependencies? previousCapture = dependencyCaptures.GetValueOrDefault(document.Uri);
++                IReadOnlyList<ShaderLab.Preprocessing.InitialMacroSeed>? documentSeeds = documentMacros.TryGetValue(document.Uri, out var seeds) ? seeds : null;
+                 EntryDependencies capture;
+                 long startTimestamp = Stopwatch.GetTimestamp();
+-                try { capture = EntryDependencies.Capture(analysis, new WorkspaceFileProvider(Documents), includeConfiguration, token, previousCapture, deferUnsupportedCompatibility: ShouldDeferSelfDiagnostics(document.Uri)); }
++                try { capture = EntryDependencies.Capture(analysis, new WorkspaceFileProvider(Documents), includeConfiguration, token, previousCapture, deferUnsupportedCompatibility: ShouldDeferSelfDiagnostics(document.Uri), documentMacros: documentSeeds); }
+                 catch
+                 {
+                     // Capture mutates per-entry attachments. Never retry against a partially
+@@ -147,7 +148,9 @@ namespace ShaderLab.LanguageServer
          }
          private Task<JsonElement> SemanticTokensFull(JsonElement parameters, CancellationToken token)
          {
@@ -11,7 +204,7 @@
              int generation = Volatile.Read(ref configurationGeneration);
              var tokens = SemanticTokensProvider.Build(analysis, token);
              token.ThrowIfCancellationRequested();
-@@ -175,9 +177,45 @@
+@@ -175,9 +178,45 @@ namespace ShaderLab.LanguageServer
              return Task.FromResult(JsonSerializer.SerializeToElement(symbols, LanguageJsonContext.Default.ListSymbolInformation));
          }
          internal Action<CancellationToken>? HoverResponsePrepared { get; set; }
@@ -58,3 +251,69 @@
              int generation = Volatile.Read(ref configurationGeneration);
              string? environment = environmentIdentity;
              var configuration = includeConfiguration;
+@@ -618,6 +657,7 @@ namespace ShaderLab.LanguageServer
+         {
+             if (String(parameters, "command") == "shaderlab.setAnalysisProfile") { return await SetAnalysisProfile(parameters, token).ConfigureAwait(false); }
+             if (String(parameters, "command") == "shaderlab.setAnalysisVariant") { return await SetAnalysisVariant(parameters, token).ConfigureAwait(false); }
++            if (String(parameters, "command") == "shaderlab.setDocumentMacros") { return await SetDocumentMacros(parameters, token).ConfigureAwait(false); }
+             if (String(parameters, "command") == "shaderlab.environmentStatus") { return EnvironmentStatus(parameters, token); }
+             if (String(parameters, "command") == "shaderlab.definitionStatus")
+             {
+diff --git a/src/ShaderLab.LanguageServer/LspServer.cs b/src/ShaderLab.LanguageServer/LspServer.cs
+index 4a46b81..8023fec 100644
+--- a/src/ShaderLab.LanguageServer/LspServer.cs
++++ b/src/ShaderLab.LanguageServer/LspServer.cs
+@@ -133,7 +133,7 @@ namespace ShaderLab.LanguageServer
+             }
+             RefreshEnvironment(null, token);
+             State = ServerState.AwaitingInitialized;
+-            using JsonDocument result = JsonDocument.Parse("{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"executeCommandProvider\":{\"commands\":[\"shaderlab.rescanDependencies\",\"shaderlab.referenceStatus\",\"shaderlab.definitionStatus\",\"shaderlab.environmentStatus\",\"shaderlab.setAnalysisVariant\",\"shaderlab.setAnalysisProfile\"]},\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"documentSymbolProvider\":true,\"documentLinkProvider\":{\"resolveProvider\":false},\"foldingRangeProvider\":true,\"documentHighlightProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"namespace\",\"type\",\"struct\",\"parameter\",\"variable\",\"property\",\"function\",\"macro\",\"keyword\",\"modifier\",\"comment\"],\"tokenModifiers\":[\"declaration\",\"readonly\",\"deprecated\",\"defaultLibrary\"]},\"full\":true},\"workspaceSymbolProvider\":true,\"hoverProvider\":true,\"definitionProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"referencesProvider\":true,\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"completionProvider\":{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"shaderlab-ls\",\"version\":\"" + JsonEncodedText.Encode(Version) + "\"}}");
++            using JsonDocument result = JsonDocument.Parse("{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"executeCommandProvider\":{\"commands\":[\"shaderlab.rescanDependencies\",\"shaderlab.referenceStatus\",\"shaderlab.definitionStatus\",\"shaderlab.environmentStatus\",\"shaderlab.setAnalysisVariant\",\"shaderlab.setAnalysisProfile\",\"shaderlab.setDocumentMacros\"]},\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"documentSymbolProvider\":true,\"documentLinkProvider\":{\"resolveProvider\":false},\"foldingRangeProvider\":true,\"documentHighlightProvider\":true,\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[\"namespace\",\"type\",\"struct\",\"parameter\",\"variable\",\"property\",\"function\",\"macro\",\"keyword\",\"modifier\",\"comment\"],\"tokenModifiers\":[\"declaration\",\"readonly\",\"deprecated\",\"defaultLibrary\"]},\"full\":true},\"workspaceSymbolProvider\":true,\"hoverProvider\":true,\"definitionProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"referencesProvider\":true,\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"completionProvider\":{\"resolveProvider\":false,\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"shaderlab-ls\",\"version\":\"" + JsonEncodedText.Encode(Version) + "\"}}");
+             return Task.FromResult(result.RootElement.Clone());
+         }
+ 
+@@ -156,7 +156,7 @@ namespace ShaderLab.LanguageServer
+             ClearDeferredDiagnostics();
+             RetireIndex();
+             RetireWatchers();
+-            analyses.Clear(); dependencyCaptures.Clear(); capturedAnalyses.Clear(); entryDependencies.Clear(); captureMetrics.Clear();
++            analyses.Clear(); dependencyCaptures.Clear(); capturedAnalyses.Clear(); entryDependencies.Clear(); captureMetrics.Clear(); documentMacros.Clear();
+             return Empty();
+         }
+ 
+@@ -168,7 +168,7 @@ namespace ShaderLab.LanguageServer
+             RetireIndex();
+             RetireWatchers();
+             Documents.Clear();
+-            analyses.Clear(); dependencyCaptures.Clear(); capturedAnalyses.Clear(); entryDependencies.Clear(); captureMetrics.Clear();
++            analyses.Clear(); dependencyCaptures.Clear(); capturedAnalyses.Clear(); entryDependencies.Clear(); captureMetrics.Clear(); documentMacros.Clear();
+             connection.StopRequested = true;
+             return Empty();
+         }
+@@ -213,6 +213,7 @@ namespace ShaderLab.LanguageServer
+             {
+                 string uri = UriOf(Property(parameters, "textDocument"));
+                 Documents.Close(uri);
++                documentMacros.Remove(uri);
+                 analyses.Remove(uri); dependencyCaptures.Remove(uri); capturedAnalyses.Remove(uri); entryDependencies.Remove(uri); captureMetrics.Remove(uri);
+                 return uri;
+             }, token, deferDependents: false);
+diff --git a/src/ShaderLab.Workspaces/EditorAnalysisVariant.cs b/src/ShaderLab.Workspaces/EditorAnalysisVariant.cs
+index db74e9c..5b72d0b 100644
+--- a/src/ShaderLab.Workspaces/EditorAnalysisVariant.cs
++++ b/src/ShaderLab.Workspaces/EditorAnalysisVariant.cs
+@@ -22,6 +22,14 @@ namespace ShaderLab.Workspaces
+             if (mode is not ("editor" or "symbolic")) { throw new ArgumentException("Invalid analysis mode.", nameof(mode)); }
+             return new EditorAnalysisVariant(mode, Platform, Overrides.ToArray());
+         }
++        public EditorAnalysisVariant WithOverrides(IEnumerable<InitialMacroSeed> overrides)
++        {
++            var merged = new Dictionary<string, InitialMacroSeed>(StringComparer.Ordinal);
++            foreach (InitialMacroSeed seed in Overrides) { merged[seed.Name] = seed; }
++            foreach (InitialMacroSeed seed in overrides) { merged[seed.Name] = seed; }
++            if (merged.Count > 128) { throw new ArgumentException("Excessive macro overrides."); }
++            return new EditorAnalysisVariant(Mode, Platform, merged.Values.OrderBy(s => s.Name, StringComparer.Ordinal).ToArray());
++        }
+         public static EditorAnalysisVariant Parse(JsonElement value)
+         {
+             if (value.ValueKind == JsonValueKind.Null) { return Editor; }

@@ -2,6 +2,7 @@ use crate::protocol::{canonicalize_uri, Diagnostic, Range};
 use crate::shaderlab::{ShaderContext, ShaderStageKind};
 use crate::workspace::{normalize_path, UnityWorkspace};
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -307,7 +308,7 @@ impl UnityDxc {
             if !src.is_empty() {
                 src.push_str(&format!("#line 1 \"{fname}\"\n"));
             }
-            src.push_str(job.text.as_str());
+            src.push_str(&rewrite_include_with_pragmas(job.text.as_str()));
             (src, ep.name.clone(), stage_to_profile(ep.stage))
         };
 
@@ -468,11 +469,66 @@ fn extract_shaderlab_block_for_dxc(
         if trimmed.starts_with("#pragma ") {
             out.push('\n');
         } else {
-            out.push_str(line);
+            out.push_str(&rewrite_include_with_pragmas(line));
             out.push('\n');
         }
     }
     Some((out, ep.name.clone(), ep.stage))
+}
+
+/// Unity 的 `#include_with_pragmas` 对 DXC 是未知指令：按原文件引用的语义改写为等长的
+/// `#include`（指令名后的位置补空格），让 DXC 正常包含头文件，同时保持行号、列偏移和总长度
+/// 与原文件一致，诊断位置无需再换算。
+fn rewrite_include_with_pragmas(source: &str) -> Cow<'_, str> {
+    const PRAGMAS: &str = "include_with_pragmas";
+    const PLAIN: &str = "include";
+    if !source.contains(PRAGMAS) {
+        return Cow::Borrowed(source);
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut changed = false;
+    for (index, line) in source.split_inclusive('\n').enumerate() {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        if index == 0 && bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            i = 3;
+        }
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'#' {
+            let hash = i;
+            i += 1;
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                i += 1;
+            }
+            if i < bytes.len() {
+                if let Some(after) = line[i..].strip_prefix(PRAGMAS) {
+                    let boundary = !after
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+                    if boundary {
+                        out.push_str(&line[..=hash]);
+                        out.push_str(&line[hash + 1..i]);
+                        out.push_str(PLAIN);
+                        for _ in 0..PRAGMAS.len() - PLAIN.len() {
+                            out.push(' ');
+                        }
+                        out.push_str(after);
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push_str(line);
+    }
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(source)
+    }
 }
 
 struct MemoryIncludeHandler<'a> {
@@ -590,8 +646,37 @@ impl hassle_rs::wrapper::DxcIncludeHandler for MemoryIncludeHandler<'_> {
             }
         }
         record_macros(&mut self.macros, &content_arc);
-        Some(content_arc.as_str().to_string())
+        Some(rewrite_include_with_pragmas(&content_arc).into_owned())
     }
+}
+
+#[test]
+fn include_with_pragmas_is_rewritten_to_an_equal_length_include() {
+    let source = "Shader \"x\"\n    #include_with_pragmas \"Keywords.hlsl\" // keep\n    #include \"Plain.hlsl\"\n";
+    let rewritten = rewrite_include_with_pragmas(source);
+    assert!(matches!(rewritten, Cow::Owned(_)));
+    assert_eq!(rewritten.len(), source.len());
+    assert_eq!(rewritten.lines().count(), source.lines().count());
+    assert!(!rewritten.contains("include_with_pragmas"));
+    let line = rewritten.lines().nth(1).unwrap();
+    assert_eq!(line.len(), source.lines().nth(1).unwrap().len());
+    assert!(line.starts_with("    #include "));
+    assert!(line.ends_with("\"Keywords.hlsl\" // keep"));
+    assert_eq!(rewritten.lines().nth(2), source.lines().nth(2));
+
+    // `#` 与指令之间允许空白，首行的 UTF-8 BOM 不阻止改写。
+    let spaced = "\u{feff}#  include_with_pragmas \"a.hlsl\"\n";
+    let rewritten = rewrite_include_with_pragmas(spaced);
+    assert_eq!(rewritten.len(), spaced.len());
+    assert!(rewritten.starts_with("\u{feff}#  include "));
+    assert!(!rewritten.contains("include_with_pragmas"));
+
+    // 普通注释、其他指令以及更长的标识符保持原样且不分配。
+    let plain = "// #include_with_pragmas\n#include \"a.hlsl\"\n#define include_with_pragmas 1\n#include_with_pragmas_x \"b\"\n";
+    assert!(matches!(
+        rewrite_include_with_pragmas(plain),
+        Cow::Borrowed(_)
+    ));
 }
 
 #[test]

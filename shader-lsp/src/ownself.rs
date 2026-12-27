@@ -1,6 +1,6 @@
 use crate::protocol::{notification, path_to_uri, read_message, request, write_message};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -13,6 +13,7 @@ pub struct OwnselfWorker {
     opened: HashSet<String>,
     versions: HashMap<String, i64>,
     last_sent: HashMap<String, String>,
+    last_macros: HashMap<String, String>,
     pub legend_types: Vec<String>,
     pub legend_modifiers: Vec<String>,
 }
@@ -50,6 +51,7 @@ impl OwnselfWorker {
             opened: HashSet::new(),
             versions: HashMap::new(),
             last_sent: HashMap::new(),
+            last_macros: HashMap::new(),
             legend_types: Vec::new(),
             legend_modifiers: Vec::new(),
         };
@@ -181,10 +183,37 @@ impl OwnselfWorker {
         }
     }
 
+    pub fn sync_document_macros(
+        &mut self,
+        uri: &str,
+        defined: &BTreeMap<String, i64>,
+    ) -> Result<(), String> {
+        let signature = defined
+            .iter()
+            .map(|(name, value)| format!("{name}={value};"))
+            .collect::<String>();
+        if self.last_macros.get(uri).map(String::as_str) == Some(signature.as_str()) {
+            return Ok(());
+        }
+        self.call(
+            "workspace/executeCommand",
+            json!({
+                "command": "shaderlab.setDocumentMacros",
+                "arguments": [{
+                    "uri": uri,
+                    "definedMacros": defined,
+                }]
+            }),
+        )?;
+        self.last_macros.insert(uri.to_string(), signature);
+        Ok(())
+    }
+
     pub fn close_document(&mut self, uri: &str) {
         if self.opened.remove(uri) {
             self.versions.remove(uri);
             self.last_sent.remove(uri);
+            self.last_macros.remove(uri);
             let _ = self.notify(
                 "textDocument/didClose",
                 json!({ "textDocument": { "uri": uri } }),
