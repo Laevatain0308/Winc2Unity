@@ -34,12 +34,18 @@ ShaderLab 与 Unity HLSL 通过 [Shader LSP](shader-lsp/) 提供参数提示、�
 
 ```sh
 dotnet tool install csharp-ls --version 0.28.0 --tool-path "$PWD/.tools"
+git clone https://github.com/ownself/shaderlab-ls.git .local/s0/own
+bash build_shader_backend.sh
 cargo build --release --locked --manifest-path shader-lsp/Cargo.toml
 ln -s "$PWD/winc-unity-shader-lsp" /opt/homebrew/bin/winc-unity-shader-lsp
 ln -s "$PWD/winc-unity-csharp-lsp" /opt/homebrew/bin/winc-unity-csharp-lsp
 ```
 
-完整语义分析需要设置 `WINC_SHADER_OWNSELF` 指向 ShaderLab.LanguageServer.dll，或将完整的后端构建产物放在 `.tools/ownself/`。DXC 诊断依赖本机 Unity 安装。
+已有 shaderlab-ls 仓库时可跳过克隆，运行 `bash build_shader_backend.sh /path/to/shaderlab-ls`。脚本从固定提交 `dc7c622` 导出临时副本，在着色时复用解析和绑定结果，隔离悬停或跳转附加的依赖信息，构建到 `.tools/ownself/`。着色与字段悬停的后端改动保存在 `shader-lsp/shaderlab-ls.patch`。环境变量 `WINC_SHADER_OWNSELF` 优先于该目录，使用外部版本时请用 `python3 -B verify_shader_s1.py` 检查语义回归。
+
+Shader 代理只发布 Unity DXC 诊断，初始化时关闭语义后端的重复诊断。DXC 诊断依赖本机 Unity 安装。
+
+DXC 成功验证当前 HLSL 后，代理通过内部 Hover 请求的可选字段 `activeMacroNames` 传递可能冲突的宏名。补丁只对绑定唯一、条件路径一致且无相关宏冲突的同文件结构体参数数值字段复用单文件结果。文档、依赖或变体重新调度后旧结果即失效。未完成验证、宏冲突、跨文件、缺少 DXC 等情况保留完整分析，首次查询可能较慢。Winc 无需识别该字段。
 
 以上示例假设 /opt/homebrew/bin 在 Winc 的 PATH 中。将仓库绝对路径加入 Winc 的 `plugins.dev` 后重开 Winc，按提示确认工作区的进程权限。已有用户级 C# 命令时，该命令优先。
 

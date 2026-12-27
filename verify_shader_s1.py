@@ -25,10 +25,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 BIN = ROOT / "shader-lsp/target/release/winc-unity-shader-lsp"
 PROJECTS = Path(os.getenv("UNITY_PROJECTS", Path.home() / "Documents/Unity/Project"))
-OWNSELF_DLL = (
-    ROOT
-    / ".local/s0/own/src/ShaderLab.LanguageServer/bin/Release/net10.0/ShaderLab.LanguageServer.dll"
-)
+OWNSELF_DLL = ROOT / ".tools/ownself/ShaderLab.LanguageServer.dll"
+if not OWNSELF_DLL.is_file():
+    OWNSELF_DLL = ROOT / ".local/s0/own/src/ShaderLab.LanguageServer/bin/Release/net10.0/ShaderLab.LanguageServer.dll"
 
 TOKEN_TYPES = [
     "namespace",
@@ -70,7 +69,7 @@ def decode_semantic_tokens(data: list[int]) -> list[tuple[int, int, int, str, in
 class LspClient:
     def __init__(self, workspace_root: Path):
         env = os.environ.copy()
-        if OWNSELF_DLL.is_file():
+        if "WINC_SHADER_OWNSELF" not in env and OWNSELF_DLL.is_file():
             env["WINC_SHADER_OWNSELF"] = str(OWNSELF_DLL)
         self.p = subprocess.Popen(
             [str(BIN)],
@@ -430,6 +429,69 @@ float4 {entry_name}(MmdDepthAttributes input) : SV_POSITION {{
         c.close()
 
 
+def test_hover_dependencies():
+    """An unsaved header alone can change the meaning of a local-looking field."""
+    root = PROJECTS / "MMD4Unity"
+    folder = root / "Assets/MMD/Runtime/Rendering/Shaders"
+    uri = (folder / "MmdCommon.hlsl").as_uri()
+    header = (folder / "MmdInput.hlsl").as_uri()
+    source = '''#include "MmdInput.hlsl"
+struct LocalInput {
+    float4 payload : POSITION;
+};
+float4 MmdDepthVertex(LocalInput input) : SV_POSITION {
+    return input.payload;
+}
+'''
+    c = init_client(root)
+    try:
+        def update(target, version, text):
+            td = {"uri": target, "version": version}
+            if version == 1:
+                c.send(method="textDocument/didOpen", params={"textDocument": {
+                    **td, "languageId": "unity-hlsl", "text": text}})
+            else:
+                c.send(method="textDocument/didChange", params={
+                    "textDocument": td, "contentChanges": [{"text": text}]})
+
+        def check(text, expected):
+            errors = c.wait_for_diag(uri, previous)
+            assert not any(d.get("severity") == 1 for d in errors), errors
+            card = c.call("textDocument/hover", {"textDocument": {"uri": uri},
+                          "position": pos_of(text, "input.payload", len("input."))})
+            assert expected + " payload" in str(card), card
+
+        previous = 0
+        update(header, 1, "\n")
+        update(uri, 1, source)
+        c.call("workspace/executeCommand", {"command": "winc.shader.setContext",
+               "arguments": [{"uri": uri, "contextId": "MmdClassic.shader:DepthOnly"}]})
+        check(source, "float4")
+        for version, (macro, expected) in enumerate([("#define float4 half4\n", "half4"),
+                                                     ("\n", "float4")], 2):
+            previous = c.diag_events.get(uri, 0)
+            update(header, version, macro)
+            check(source, expected)
+
+        external = '#include "MmdInput.hlsl"\nfloat4 MmdDepthVertex(HeaderInput input) : SV_POSITION { return input.payload; }\n'
+        for version, ty in enumerate(("float4", "half4"), 4):
+            previous = c.diag_events.get(uri, 0)
+            update(header, version, f"struct HeaderInput {{ {ty} payload : POSITION; }};\n")
+            if version == 4:
+                update(uri, 2, external)
+            check(external, ty)
+        generated = source.replace("float4 payload", "DECL_FIELD")
+        for version, ty in enumerate(("float4", "half4"), 6):
+            previous = c.diag_events.get(uri, 0)
+            update(header, version, f"#define DECL_FIELD {ty} payload\n")
+            if version == 6:
+                update(uri, 3, generated)
+            check(generated, ty)
+        print("  [PASS] Field hover tracks macro aliases and unsaved header types")
+    finally:
+        c.close()
+
+
 def test_real_mmd():
     print("\n=== [2] Real MMD4Unity Project (MmdCommon.hlsl + MmdClassic.shader) ===")
     root = PROJECTS / "MMD4Unity"
@@ -456,16 +518,47 @@ def test_real_mmd():
     idx_uv_decl = hlsl_text.index("float2 uv", depth_attr_start)
     uv_decl_line = hlsl_text.count("\n", 0, idx_uv_decl)
 
+    doc = {"uri": uri_hlsl}
+    position = dict(comp_pos, character=comp_pos["character"] + 2)
+    decl_line = hlsl_text.count("\n", 0, hlsl_text.index("float4 positionOS", depth_attr_start))
+
+    def open_depth(client):
+        client.send(method="textDocument/didOpen", params={"textDocument": {
+            **doc, "languageId": "unity-hlsl", "version": 1, "text": hlsl_text,
+        }})
+        client.call("workspace/executeCommand", {"command": "winc.shader.setContext",
+                    "arguments": [{**doc, "contextId": "MmdClassic.shader:DepthOnly"}]})
+
+    # Each order needs a fresh snapshot. Repeating a token request in one
+    # session would only test the proxy cache, hiding backend state changes.
+    reference = None
+    for first in ("immediate", "delayed", "hover", "definition"):
+        client = init_client(root)
+        try:
+            open_depth(client)
+            if first == "delayed":
+                client.drain(1.5)
+            elif first in ("hover", "definition"):
+                result = client.call("textDocument/" + first, {"textDocument": doc, "position": position})
+                if first == "hover":
+                    assert "float4 positionOS" in str(result), result
+                else:
+                    assert result and result[0]["range"]["start"]["line"] == decl_line, result
+            data = client.call("textDocument/semanticTokens/full", {"textDocument": doc})["data"]
+            if reference is None:
+                assert any(line == decl_line and ty == "field" and mods & 1
+                           for line, _, _, ty, mods in decode_semantic_tokens(data))
+                reference = data
+            assert data == reference, f"semantic token drift after {first}"
+        finally:
+            client.close()
+    print("  [PASS] Semantic tokens independent of delay, hover and F12")
+
     c = init_client(root)
     try:
-        # Open MmdCommon.hlsl
-        c.send(
-            method="textDocument/didOpen",
-            params={"textDocument": {"uri": uri_hlsl, "languageId": "unity-hlsl", "version": 1, "text": hlsl_text}},
-        )
+        open_depth(c)
         ctxs = c.call("workspace/executeCommand", {"command": "winc.shader.listContexts", "arguments": [{"uri": uri_hlsl}]})
         assert len(ctxs["contexts"]) == 20, f"Expected 20 contexts, got {len(ctxs['contexts'])}"
-        c.call("workspace/executeCommand", {"command": "winc.shader.setContext", "arguments": [{"uri": uri_hlsl, "contextId": "MmdClassic.shader:DepthOnly"}]})
         c.drain(0.6)
 
         # Clean file: OFF -> A -> OFF
@@ -824,6 +917,7 @@ if __name__ == "__main__":
     test_standalone_signatures()
     test_signature_help()
     test_dual_tab_isolation()
+    test_hover_dependencies()
     test_real_mmd()
     test_real_lrp()
     print("\nALL S1 VERIFICATION CHECKS PASSED!")

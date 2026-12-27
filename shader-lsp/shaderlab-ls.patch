@@ -1,0 +1,60 @@
+--- a/src/ShaderLab.LanguageServer/LanguageFeatures.cs
++++ b/src/ShaderLab.LanguageServer/LanguageFeatures.cs
+@@ -147,7 +147,9 @@
+         }
+         private Task<JsonElement> SemanticTokensFull(JsonElement parameters, CancellationToken token)
+         {
+-            DocumentAnalysis analysis = GetSingleFileAnalysis(parameters, token);
++            // Share the parsed and bound snapshot, without include attachments left
++            // by earlier navigation queries on this document.
++            DocumentAnalysis analysis = GetSingleFileAnalysis(parameters, token).CreateFreshView();
+             int generation = Volatile.Read(ref configurationGeneration);
+             var tokens = SemanticTokensProvider.Build(analysis, token);
+             token.ThrowIfCancellationRequested();
+@@ -175,9 +177,45 @@
+             return Task.FromResult(JsonSerializer.SerializeToElement(symbols, LanguageJsonContext.Default.ListSymbolInformation));
+         }
+         internal Action<CancellationToken>? HoverResponsePrepared { get; set; }
++        // The caller only supplies macro evidence after validating this snapshot.
++        // Accept a direct parameter.field with a unique local numeric field.
++        private static bool LocalField(DocumentAnalysis host, int offset, JsonElement names)
++        {
++            if (host.HlslSemantics is not { } entry || names.ValueKind != JsonValueKind.Array) { return false; }
++            var tokens = entry.Parse.Lex.Tokens;
++            int i = HlslTokenLookup.FindIndex(tokens, offset);
++            if (i < 2 || tokens[i - 1].Text != "." ||
++                (i >= 3 && tokens[i - 3].Text is "." or "::" or "->")) { return false; }
++            var field = tokens[i];
++            var receiver = tokens[i - 2];
++            var member = entry.Bindings.FirstOrDefault(b => b.Span.Equals(field.Span));
++            var owner = entry.Bindings.FirstOrDefault(b => b.Span.Equals(receiver.Span));
++            if (member?.Candidates is not [{ Kind: ShaderLab.Semantics.HlslSymbolKind.Field } f] ||
++                owner?.Candidates is not [{ Kind: ShaderLab.Semantics.HlslSymbolKind.Parameter } p] ||
++                p.Type.StructureCandidates is not [var structure] || structure.Members != f.Scope ||
++                f.Type.Kind is not (ShaderLab.Semantics.HlslTypeKind.Scalar or ShaderLab.Semantics.HlslTypeKind.Vector) ||
++                field.BranchPath.Count > 1 || !structure.BranchPath.SequenceEqual(field.BranchPath) ||
++                !f.BranchPath.SequenceEqual(field.BranchPath) || !p.BranchPath.SequenceEqual(field.BranchPath)) { return false; }
++            var macros = names.EnumerateArray().Select(n => n.GetString()).ToHashSet(StringComparer.Ordinal);
++            if (macros.Contains(f.Name) || macros.Contains(p.Name) || macros.Contains(f.Type.Name) ||
++                macros.Contains(structure.Name)) { return false; }
++            // Reject macro arguments, including nested calls in the same statement.
++            for (int j = i - 3; j >= 0 && tokens[j].Text is not (";" or "{"); j--)
++            {
++                if (macros.Contains(tokens[j].Text)) { return false; }
++            }
++            return true;
++        }
+         private Task<JsonElement> Hover(JsonElement parameters, CancellationToken token)
+         {
+-            DocumentAnalysis analysis = GetAnalysis(parameters, token);
++            DocumentAnalysis analysis;
++            if (parameters.TryGetProperty("activeMacroNames", out var names))
++            {
++                var host = GetSingleFileAnalysis(parameters, token);
++                analysis = LocalField(host, GetOffset(parameters, host.Source), names)
++                    ? host.CreateFreshView() : GetAnalysis(parameters, token);
++            }
++            else { analysis = GetAnalysis(parameters, token); }
+             int generation = Volatile.Read(ref configurationGeneration);
+             string? environment = environmentIdentity;
+             var configuration = includeConfiguration;

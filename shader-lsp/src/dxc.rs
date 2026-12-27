@@ -9,6 +9,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+// A fresh slot per job keeps late results private to the obsolete snapshot.
+pub type ValidatedMacros = Arc<std::sync::OnceLock<Vec<String>>>;
+
 #[derive(Debug, Clone)]
 pub struct DxcJob {
     pub uri: String,
@@ -20,6 +23,7 @@ pub struct DxcJob {
     pub defines: BTreeMap<String, String>,
     pub open_buffers: Arc<HashMap<PathBuf, Arc<String>>>,
     pub debounce_ms: u64,
+    pub macros: ValidatedMacros,
 }
 
 enum WorkerMsg {
@@ -334,10 +338,12 @@ impl UnityDxc {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| ws.root.clone())],
             visited_pragma_once: HashSet::new(),
+            macros: (ext == "hlsl").then(|| job.defines.keys().cloned().collect()),
         };
 
+        record_macros(&mut include_handler.macros, &source);
         let args = ["-HV 2018", "-Wno-ignored-attributes"];
-        let err_text = match self.compiler.compile(
+        let compiled = self.compiler.compile(
             &blob,
             file_name,
             &entry_point,
@@ -345,7 +351,19 @@ impl UnityDxc {
             &args,
             Some(&mut include_handler),
             &defines_vec,
-        ) {
+        );
+        if compiled.is_ok() {
+            if let Some(mut names) = include_handler.macros {
+                // Retain only names that occur in the open document, once each.
+                let used = job
+                    .text
+                    .split(non_ident)
+                    .filter_map(|word| names.take(word))
+                    .collect();
+                let _ = job.macros.set(used);
+            }
+        }
+        let err_text = match compiled {
             Ok(res) | Err((res, _)) => res
                 .get_error_buffer()
                 .ok()
@@ -464,6 +482,35 @@ struct MemoryIncludeHandler<'a> {
     cache: &'a mut DxcIncludeCache,
     dir_stack: Vec<PathBuf>,
     visited_pragma_once: HashSet<PathBuf>,
+    macros: Option<HashSet<String>>,
+}
+
+fn non_ident(c: char) -> bool {
+    !c.is_ascii_alphanumeric() && c != '_'
+}
+
+// Conservatively include inactive definitions and later undefs. An ambiguous
+// directive disables the shortcut for the whole job, including its headers.
+fn record_macros(slot: &mut Option<HashSet<String>>, source: &str) {
+    let Some(names) = slot else { return };
+    for (i, _) in source.match_indices('#') {
+        let directive = source[i + 1..].trim_start();
+        let tail = directive.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        if tail.starts_with('\\') || directive.starts_with("/*") {
+            *slot = None;
+            return;
+        }
+        let Some(rest) = directive.strip_prefix("define") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let name = rest.split(non_ident).next().unwrap_or_default();
+        if name.is_empty() || rest[name.len()..].starts_with('\\') || names.len() >= 8192 {
+            *slot = None;
+            return;
+        }
+        names.insert(name.to_owned());
+    }
 }
 
 impl MemoryIncludeHandler<'_> {
@@ -542,6 +589,7 @@ impl hassle_rs::wrapper::DxcIncludeHandler for MemoryIncludeHandler<'_> {
                 self.dir_stack.push(parent.to_path_buf());
             }
         }
+        record_macros(&mut self.macros, &content_arc);
         Some(content_arc.as_str().to_string())
     }
 }
@@ -553,4 +601,27 @@ fn diagnostics_reject_superseded_and_closed_jobs() {
     assert!(!is_stale(&latest, "a", 2));
     latest.lock().unwrap().remove("a");
     assert!(is_stale(&latest, "a", 2));
+}
+
+#[test]
+fn macro_evidence_is_conservative() {
+    let mut names = Some(HashSet::new());
+    record_macros(
+        &mut names,
+        "# define input(x) x\n#undef input\n#if 0\n#define positionOS other\n#endif",
+    );
+    assert_eq!(
+        names.unwrap(),
+        HashSet::from(["input".into(), "positionOS".into()])
+    );
+    for source in [
+        "#/**/define X 1",
+        "#def\\\nine X 1",
+        "#define /**/X 1",
+        "#define pos\\\nitionOS x",
+    ] {
+        let mut names = Some(HashSet::new());
+        record_macros(&mut names, source);
+        assert!(names.is_none());
+    }
 }

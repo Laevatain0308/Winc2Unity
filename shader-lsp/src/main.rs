@@ -40,6 +40,7 @@ struct DocState {
     selected_context_id: Option<String>,
     enabled_keywords: HashSet<String>,
     projection: ProjectionResult,
+    validated_macros: dxc::ValidatedMacros,
     cached_semantic_tokens: Option<(i64, u64, Value)>,
 }
 
@@ -414,7 +415,11 @@ impl Server {
                 defines: doc.build_dxc_defines(),
                 open_buffers: Arc::clone(&self.index.open),
                 debounce_ms,
+                macros: Default::default(),
             };
+            if let Some(doc) = self.docs.get_mut(uri) {
+                doc.validated_macros = Arc::clone(&job.macros);
+            }
             dxc.schedule(job);
         }
     }
@@ -456,6 +461,7 @@ impl Server {
                 inactive_regions: Vec::new(),
                 active_lines: Vec::new(),
             },
+            validated_macros: Default::default(),
             cached_semantic_tokens: None,
         };
         self.docs.insert(uri.clone(), doc);
@@ -723,12 +729,9 @@ impl Server {
             return;
         }
 
-        let mut forwarded = params.clone();
-        if let Some(td) = forwarded
-            .get_mut("textDocument")
-            .and_then(Value::as_object_mut)
-        {
-            td.insert("uri".into(), Value::String(uri.clone()));
+        let mut forwarded = json!({ "textDocument": { "uri": uri }, "position": pos });
+        if let Some(names) = doc.validated_macros.get() {
+            forwarded["activeMacroNames"] = json!(names);
         }
         let raw = match &mut self.ownself {
             Some(own) => own

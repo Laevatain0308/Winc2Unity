@@ -54,11 +54,14 @@ impl OwnselfWorker {
             legend_modifiers: Vec::new(),
         };
 
+        // DXC publishes diagnostics. Background analysis here would eagerly
+        // expand includes even when only single-file highlighting is needed.
         let init_res = worker.call(
             "initialize",
             json!({
                 "processId": std::process::id(),
                 "rootUri": path_to_uri(workspace_root),
+                "initializationOptions": { "diagnostics": false },
                 "capabilities": {
                     "textDocument": {
                         "completion": { "completionItem": { "snippetSupport": false } },
