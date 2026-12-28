@@ -505,7 +505,9 @@ def format_winc_hover(
 class HoverEnhancer:
     """Enhances csharp-ls hover responses with full declarations, Unity docs, and links."""
 
-    def __init__(self, workspace: UnityWorkspace, type_index: TypeIndex) -> None:
+    def __init__(self, workspace: UnityWorkspace, type_index: TypeIndex,
+                 overlay: Callable[[Path], str | None] | None = None) -> None:
+        self._overlay = overlay
         self.workspace = workspace
         self.type_index = type_index
         self.core_managed_index = TypeIndex()
@@ -515,27 +517,36 @@ class HoverEnhancer:
         self._pkg_symbol_cache: OrderedDict[
             tuple[str, str, str | None, int | None], tuple[int, SourceDeclInfo | None]
         ] = OrderedDict()
-        self._hover_cache: OrderedDict[tuple[int, str, int, int, int], dict[str, Any]] = OrderedDict()
+        self._hover_cache: OrderedDict[tuple[int, str, int, int, int, str], dict[str, Any]] = OrderedDict()
 
     def invalidate_generation(self) -> None:
-        self._hover_cache.clear()
+        # A transform from the previous solution may still be running.
+        # Detach its caches so it cannot refill the current generation.
+        self._hover_cache = OrderedDict()
+        self._pkg_symbol_cache = OrderedDict()
+        self._file_lines_cache = OrderedDict()
 
     def _read_lines(self, path: Path) -> list[str]:
+        cache = self._file_lines_cache
+        if self._overlay is not None:
+            text = self._overlay(path)
+            if text is not None:
+                return text.splitlines()
         try:
             mtime = path.stat().st_mtime_ns
         except OSError:
             return []
-        cached = self._file_lines_cache.get(path)
+        cached = cache.get(path)
         if cached and cached[0] == mtime:
-            self._file_lines_cache.move_to_end(path)
+            cache.move_to_end(path)
             return cached[1]
         try:
             lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
         except OSError:
             return []
-        self._file_lines_cache[path] = (mtime, lines)
-        if len(self._file_lines_cache) > 64:
-            self._file_lines_cache.popitem(last=False)
+        cache[path] = (mtime, lines)
+        if len(cache) > 64:
+            cache.popitem(last=False)
         return lines
 
     def _inspect_source_at(self, path: Path, line_no: int) -> SourceDeclInfo | None:
@@ -569,22 +580,23 @@ class HoverEnhancer:
     ) -> SourceDeclInfo | None:
         """Lazily locate a type or member in a deferred package's .cs source files."""
         key = (proj_name, type_short, member, param_count)
-        if key in self._pkg_symbol_cache:
-            cached_mtime, cached_info = self._pkg_symbol_cache[key]
+        cache = self._pkg_symbol_cache
+        if key in cache:
+            cached_mtime, cached_info = cache[key]
             if cached_info is None or cached_info.file_path is None:
-                self._pkg_symbol_cache.move_to_end(key)
+                cache.move_to_end(key)
                 return cached_info
             try:
                 if cached_info.file_path.stat().st_mtime_ns == cached_mtime:
-                    self._pkg_symbol_cache.move_to_end(key)
+                    cache.move_to_end(key)
                     return cached_info
             except OSError:
                 pass
-            self._pkg_symbol_cache.pop(key, None)
+            cache.pop(key, None)
 
         info = self.workspace.projects_by_name.get(proj_name)
         if info is None:
-            self._pkg_symbol_cache[key] = (0, None)
+            cache[key] = (0, None)
             return None
 
         # Score candidate files: exact filename match first, then substring match, then rest.
@@ -661,9 +673,9 @@ class HoverEnhancer:
                 final_mtime = final.file_path.stat().st_mtime_ns
             except OSError:
                 final_mtime = 0
-        self._pkg_symbol_cache[key] = (final_mtime, final)
-        if len(self._pkg_symbol_cache) > 256:
-            self._pkg_symbol_cache.popitem(last=False)
+        cache[key] = (final_mtime, final)
+        if len(cache) > 256:
+            cache.popitem(last=False)
         return final
 
     def enhance(
@@ -693,10 +705,11 @@ class HoverEnhancer:
 
         line = int(position.get("line", 0))
         char = int(position.get("character", 0))
-        cache_key = (generation, doc_uri, doc_version, line, char)
-        cached = self._hover_cache.get(cache_key)
+        cache_key = (generation, doc_uri, doc_version, line, char, raw_md)
+        cache = self._hover_cache
+        cached = cache.get(cache_key)
         if cached is not None:
-            return cached
+            return dict(raw_hover, contents=cached["contents"])
 
         try:
             enhanced_md = self._enhance_markdown(
@@ -714,9 +727,9 @@ class HoverEnhancer:
 
         result = dict(raw_hover)
         result["contents"] = {"kind": "markdown", "value": enhanced_md}
-        self._hover_cache[cache_key] = result
-        if len(self._hover_cache) > 256:
-            self._hover_cache.popitem(last=False)
+        cache[cache_key] = result
+        if len(cache) > 256:
+            cache.popitem(last=False)
         return result
 
     def _enhance_markdown(

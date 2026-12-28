@@ -504,6 +504,34 @@ class TypingTests(unittest.TestCase):
         self.reply = self.proxy._send_reply = Mock()
         self.dispatch = self.proxy._dispatch_client_message
 
+    def test_late_replies_after_same_version_reopen(self):
+        self.proxy._push_diag_enabled = False
+        doc = {"uri": "file:///B.cs", "version": 1, "text": "class B {}"}
+        self.dispatch({"method": "textDocument/didOpen", "params": {"textDocument": doc}})
+        for i, method in enumerate(["textDocument/hover", "completionItem/resolve", "textDocument/signatureHelp"]):
+            self.dispatch({"method": method, "id": i, "params": {"data": "same"}})
+            callback = self.child.call_async.call_args.args[2]
+            self.dispatch({"method": "textDocument/didClose", "params": {"textDocument": doc}})
+            self.dispatch({"method": "textDocument/didOpen", "params": {"textDocument": doc}})
+            callback({"result": {"detail": "old"}})
+            self.assertEqual(self.reply.call_args.args[1]["error"]["code"], -32801)
+        self.assertFalse(self.proxy._resolve_cache)
+
+    def test_late_push_diagnostic_after_peer_change(self):
+        uri = "file:///A.cs"
+        self.proxy.docs.did_open({"textDocument": {"uri": uri, "version": 1}})
+        self.proxy._send_to_client = Mock()
+
+        def change_peer(method, params, callback):
+            self.proxy._source_changed("file:///B.cs")
+            callback({"result": {"items": [{"message": "old"}]}})
+            return 1
+
+        self.child.call_async.side_effect = change_peer
+        self.proxy._run_push_diagnostics(uri, 1, self.proxy.generation, self.proxy._revision)
+        self.child.call_async.assert_called_once()
+        self.proxy._send_to_client.assert_not_called()
+
     def action(self, i, trigger=None):
         context = {} if trigger is None else {"triggerKind": trigger}
         self.dispatch({"method": "textDocument/codeAction", "id": i, "params": {"context": context}})

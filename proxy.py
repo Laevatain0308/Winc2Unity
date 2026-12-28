@@ -180,6 +180,12 @@ class DocumentStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._docs: dict[str, OpenDoc] = {}
+        self._paths: dict[Path, str] = {}
+
+    def overlay(self, path: Path) -> str | None:
+        with self._lock:
+            doc = self._docs.get(self._paths.get(path, ""))
+            return doc.text if doc else None
 
     def did_open(self, params: dict[str, Any]) -> OpenDoc | None:
         td = params.get("textDocument") or {}
@@ -195,6 +201,9 @@ class DocumentStore:
         )
         with self._lock:
             self._docs[uri] = doc
+            path = uri_to_path(uri)
+            if path is not None:
+                self._paths[path] = uri
         return doc
 
     def did_change(self, params: dict[str, Any]) -> OpenDoc | None:
@@ -229,6 +238,9 @@ class DocumentStore:
         uri = td.get("uri")
         with self._lock:
             self._docs.pop(uri, None)
+            path = uri_to_path(uri)
+            if path is not None and self._paths.get(path) == uri:
+                self._paths.pop(path, None)
         return uri
 
     def snapshot(self, uri: str) -> tuple[str, int]:
@@ -263,6 +275,10 @@ class DocumentStore:
             if p is not None:
                 out.append(p)
         return out
+
+    def has_peer(self, uri: str | None) -> bool:
+        with self._lock:
+            return len(self._docs) > int(uri in self._docs)
 
     def all_docs(self) -> list[OpenDoc]:
         with self._lock:
@@ -562,7 +578,7 @@ class UnityLspProxy:
         self.workspace = UnityWorkspace(self.root)
         self.docs = DocumentStore()
         self.type_index = TypeIndex()
-        self.hover_enhancer = HoverEnhancer(self.workspace, self.type_index)
+        self.hover_enhancer = HoverEnhancer(self.workspace, self.type_index, self.docs.overlay)
         self.completion_enhancer = CompletionEnhancer(
             self.workspace,
             self.type_index,
@@ -573,6 +589,9 @@ class UnityLspProxy:
         self.active_projects: set[str] = set()
         self.slnx_path: Path | None = None
         self.child: ChildServer | None = None
+        # Roslyn binds an entire solution. A caller's version alone cannot
+        # identify the signature of a method declared in another buffer.
+        self._revision = 0
         self.generation = 0
         self._diag_gen: dict[str, int] = {}
 
@@ -628,6 +647,44 @@ class UnityLspProxy:
             out["result"] = resp.get("result")
         self._send_to_client(out)
 
+    def _source_changed(self, uri: str | None = None) -> None:
+        self._revision += 1
+        self._diag_gen.clear()
+        self.hover_enhancer.invalidate_generation()
+        with self._resolve_lock:
+            self._resolve_cache.clear()
+        # Roslyn pull results belong to the solution. Recheck unchanged callers
+        # once per quiet period, serially on the existing low priority queue.
+        self._cancel_diag_for_uri("")
+        if not self._push_diag_enabled or self.generation == 0 or self._shutdown_requested:
+            return
+        if self.child is None or not self.child._loaded or not self.docs.has_peer(uri):
+            return
+        revision, generation = self._revision, self.generation
+
+        def refresh() -> None:
+            with self._diag_timers_lock:
+                if self._diag_timers.get("") is not timer:
+                    return
+                self._diag_timers.pop("")
+            if self._shutdown_requested or revision != self._revision:
+                return
+            for other in self.docs.all_docs():
+                if other.uri != uri and other.uri.startswith("file://"):
+                    try:
+                        self._diag_pool.submit(self._run_push_diagnostics, other.uri, other.version,
+                                               generation, revision)
+                    except RuntimeError:
+                        if not self._shutdown_requested:
+                            raise
+                        return
+
+        timer = threading.Timer(0.65, refresh)
+        timer.daemon = True
+        with self._diag_timers_lock:
+            self._diag_timers[""] = timer
+            timer.start()
+
     def _cancel_diag_for_uri(self, uri: str) -> None:
         with self._diag_timers_lock:
             t = self._diag_timers.pop(uri, None)
@@ -657,6 +714,7 @@ class UnityLspProxy:
             return
         ver = self.docs.version(uri)
         gen = self.generation
+        revision = self._revision
         if ver is None or gen == 0:
             return
 
@@ -665,26 +723,28 @@ class UnityLspProxy:
 
         def _fire() -> None:
             with self._diag_timers_lock:
+                if self._diag_timers.get(uri) is not timer:
+                    return
                 self._diag_timers.pop(uri, None)
             if not self._shutdown_requested:
-                self._diag_pool.submit(self._run_push_diagnostics, uri, ver, gen)
+                self._diag_pool.submit(self._run_push_diagnostics, uri, ver, gen, revision)
 
         with self._diag_timers_lock:
             if delay_s <= 0:
-                self._diag_pool.submit(self._run_push_diagnostics, uri, ver, gen)
+                self._diag_pool.submit(self._run_push_diagnostics, uri, ver, gen, revision)
             else:
                 timer = threading.Timer(delay_s, _fire)
                 timer.daemon = True
                 self._diag_timers[uri] = timer
                 timer.start()
 
-    def _run_push_diagnostics(self, uri: str, expected_ver: int, expected_gen: int) -> None:
+    def _run_push_diagnostics(self, uri: str, expected_ver: int, expected_gen: int, revision: int) -> None:
         if self._shutdown_requested:
             return
         child = self.child
         if child is None or self.generation != expected_gen:
             return
-        if self.docs.version(uri) != expected_ver:
+        if self._revision != revision or self.docs.version(uri) != expected_ver:
             return
 
         ev = threading.Event()
@@ -710,7 +770,7 @@ class UnityLspProxy:
         resp = box[0]
         if self._shutdown_requested or self.generation != expected_gen:
             return
-        if self.docs.version(uri) != expected_ver:
+        if self._revision != revision or self.docs.version(uri) != expected_ver:
             return
         result = resp.get("result")
         if not isinstance(result, dict):
@@ -870,6 +930,7 @@ class UnityLspProxy:
                 old_child.stop()
 
             self.generation += 1
+            self._revision += 1
             with self._resolve_lock:
                 self._resolve_cache.clear()
             self.hover_enhancer.invalidate_generation()
@@ -1098,6 +1159,18 @@ class UnityLspProxy:
             )
             return
 
+        revision = self._revision
+
+        sensitive = (
+            "textDocument/hover", "textDocument/signatureHelp",
+            "textDocument/diagnostic", "completionItem/resolve", "textDocument/completion",
+        )
+
+        def deliver(response: dict[str, Any]) -> None:
+            if revision != self._revision and method in sensitive:
+                response = {"error": {"code": -32801, "message": "Document content changed"}}
+            self._send_reply(req_id, response)
+
         finished = False
 
         def _on_done(resp: dict[str, Any]) -> None:
@@ -1106,8 +1179,8 @@ class UnityLspProxy:
                 finished = True
                 self._background_actions.discard(req_id)
                 self._inflight.pop(req_id, None)
-            if transform is None:
-                self._send_reply(req_id, resp)
+            if transform is None or (revision != self._revision and method in sensitive):
+                deliver(resp)
                 return
 
             def _finish() -> None:
@@ -1115,7 +1188,7 @@ class UnityLspProxy:
                     out_resp = transform(resp)
                 except Exception:
                     out_resp = resp
-                self._send_reply(req_id, out_resp)
+                deliver(out_resp)
 
             self._pool.submit(_finish)
 
@@ -1327,6 +1400,8 @@ class UnityLspProxy:
 
         if method == "textDocument/didOpen":
             doc = self.docs.did_open(params or {})
+            if doc is not None:
+                self._source_changed(doc.uri)
             if self._deferred_initialized:
                 self._finish_deferred_initialized()
                 return
@@ -1351,6 +1426,7 @@ class UnityLspProxy:
         if method == "textDocument/didChange":
             doc = self.docs.did_change(params or {})
             if doc is not None:
+                self._source_changed(doc.uri)
                 self.child.notify(method, params)
                 self.completion_enhancer.history.observe(doc.uri, doc.version, doc.text)
                 self._schedule_diagnostics(doc.uri, delay_s=_DIAG_DEBOUNCE_S)
@@ -1367,6 +1443,8 @@ class UnityLspProxy:
 
         if method == "textDocument/didSave":
             doc = self.docs.did_save(params or {})
+            self._source_changed(doc.uri if doc else None)
+            self._discard_prefetch()
             self.child.notify(method, params)
             if doc is not None:
                 self._schedule_diagnostics(doc.uri, delay_s=0.0)
@@ -1376,6 +1454,7 @@ class UnityLspProxy:
             uri = self.docs.did_close(params or {})
             self.child.notify(method, params)
             if uri:
+                self._source_changed(uri)
                 self.completion_enhancer.history.close(uri)
                 self.completion_enhancer.forget_document(uri)
                 self._diag_gen.pop(uri, None)
@@ -1430,6 +1509,7 @@ class UnityLspProxy:
                     self.child.notify(method, params)
                 return
             if forwarded_changes:
+                self._source_changed()
                 self.child.notify(method, {"changes": forwarded_changes})
             return
 
@@ -1465,7 +1545,11 @@ class UnityLspProxy:
             line = int(pos_param.get("line", 0))
             char = int(pos_param.get("character", 0))
 
+            completion_revision = self._revision
+
             def _enhance_completion(resp: dict[str, Any]) -> dict[str, Any]:
+                if completion_revision != self._revision:
+                    return {"error": {"code": -32801, "message": "Completion superseded"}}
                 if "result" in resp:
                     enhanced = self.completion_enhancer.enhance(
                         resp["result"],
@@ -1518,7 +1602,7 @@ class UnityLspProxy:
                     with self._inflight_lock:
                         self._inflight.pop(req_id, None)
                     raw_resp = done.result()
-                    if member_match and (
+                    if completion_revision == self._revision and member_match and (
                         "error" in raw_resp or _raw_items_have_text_edit(raw_resp)
                     ):
                         # Rare fallback: raw member items had custom textEdit or error; re-query live.
@@ -1559,7 +1643,7 @@ class UnityLspProxy:
                 return
             cache_key: tuple[int, str] | None = None
             if isinstance(data, str) and data:
-                cache_key = (self.generation, data)
+                cache_key = (self._revision, data)
             if cache_key is not None:
                 with self._resolve_lock:
                     cached = self._resolve_cache.get(cache_key)
@@ -1588,7 +1672,7 @@ class UnityLspProxy:
             td_uri = (params.get("textDocument") or {}).get("uri", "")
             pos_param = params.get("position") or {}
             doc_text, doc_ver = self.docs.snapshot(td_uri)
-            gen = self.generation
+            gen = self._revision
             active_snap = set(self.active_projects)
             child_snap = self.child
 

@@ -355,7 +355,7 @@ class CompletionEnhancer:
         self._bcl_entries = _COMMON_BCL_TYPES
         self._bucket_sig: tuple[int, int] = (-1, -1)
         self._buckets: dict[str, list[tuple[str, str, int]]] = {}
-        self._doc_ctx_cache: OrderedDict[tuple[str, int], _DocContext] = OrderedDict()
+        self._doc_ctx_cache: OrderedDict[tuple[str, int, str], _DocContext] = OrderedDict()
 
     def forget_document(self, uri: str) -> None:
         for key in list(self._doc_ctx_cache):
@@ -378,7 +378,7 @@ class CompletionEnhancer:
         self._ensure_buckets()
 
     def _get_doc_context(self, doc_uri: str, doc_version: int, doc_text: str) -> _DocContext:
-        key = (doc_uri, doc_version)
+        key = (doc_uri, doc_version, doc_text)
         cached = self._doc_ctx_cache.get(key) if doc_uri else None
         if cached is not None:
             return cached
