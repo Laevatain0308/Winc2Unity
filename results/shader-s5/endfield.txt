@@ -1,0 +1,14 @@
+Endfield_BodySkin.shader 5
+Endfield_Cloth.shader 5
+Endfield_ClothTranslucent.shader 3
+Endfield_Eye.shader 3
+Endfield_Eyelash.shader 3
+Endfield_Face.shader 5
+Endfield_Hair.shader 6
+Endfield_HairTranslucent.shader 3
+Endfield_OverlayShadow.shader 1
+EndfieldCommon.hlsl 16
+EndfieldHairCommon.hlsl 3
+EndfieldOutlinePass.hlsl 5
+EndfieldShadowDepthPass.hlsl 18
+{'definitions': 144, 'includes': 34, 'entries': 68, 'detected': 47, 'variants': 88, 'headers': 42, 'branches': 15}

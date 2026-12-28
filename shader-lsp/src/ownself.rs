@@ -32,6 +32,13 @@ impl OwnselfWorker {
         } else {
             Command::new(&bin)
         };
+        // Avoid instrumenting every cold semantic path during interactive edits.
+        // Respect explicit runtime tuning from the host.
+        if std::env::var_os("DOTNET_TieredPGO").is_none()
+            && std::env::var_os("COMPlus_TieredPGO").is_none()
+        {
+            cmd.env("DOTNET_TieredPGO", "0");
+        }
         cmd.current_dir(workspace_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

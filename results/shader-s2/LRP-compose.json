@@ -1,0 +1,324 @@
+{
+  "project": "LRP",
+  "engine": "compose",
+  "targets": {
+    "uv": [
+      "DepthOnlyPass.hlsl",
+      26,
+      15
+    ],
+    "fixed": [
+      "DepthOnlyPass.hlsl",
+      31,
+      11
+    ],
+    "viewDirTS": [
+      "DepthOnlyPass.hlsl",
+      29,
+      10
+    ]
+  },
+  "entry_target": [
+    "DepthOnlyPass.hlsl",
+    36,
+    9
+  ],
+  "hashes": [
+    "19c18b74f10267ff17a9c5a31021e4ac33781325388576cfdafb16a26cd84b53",
+    "ce1eb3706142e8f88e085d4739f0cad9f3afdfa51682daed1133be46211ac8e5"
+  ],
+  "host": {
+    "result": {
+      "plans": 6
+    },
+    "ms": 27.6959,
+    "bytes": 544192
+  },
+  "entry": {
+    "result": {
+      "error": "preprocess",
+      "count": 0,
+      "Limitations": [
+        "Invalid conditional macro name."
+      ],
+      "suspects": [
+        "Common.hlsl:#ifdef SHADER_API_XBOXONE // TODO: to move in .nda package in 21.1",
+        "UnityInput.hlsl:#ifndef DOTS_INSTANCING_ON // UnityPerDraw cbuffer doesn't exist with hybrid renderer"
+      ]
+    },
+    "ms": 108.7543,
+    "bytes": 78976120
+  },
+  "entry_hits": [],
+  "startToEntryMs": 171.25845799999695,
+  "rssKiB": [
+    [
+      76784
+    ],
+    [
+      80896
+    ]
+  ],
+  "states": [
+    {
+      "flags": [],
+      "build": {
+        "result": {
+          "error": "preprocess",
+          "count": 0,
+          "Limitations": [
+            "Invalid conditional macro name."
+          ],
+          "suspects": [
+            "Common.hlsl:#ifdef SHADER_API_XBOXONE // TODO: to move in .nda package in 21.1",
+            "UnityInput.hlsl:#ifndef DOTS_INSTANCING_ON // UnityPerDraw cbuffer doesn't exist with hybrid renderer"
+          ]
+        },
+        "ms": 28.9578,
+        "bytes": 24590496
+      },
+      "fields": null,
+      "valid": false,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": false,
+          "query": null
+        },
+        "fixed": {
+          "got": [],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": false,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": false,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "build": {
+        "result": {
+          "error": "preprocess",
+          "count": 0,
+          "Limitations": [
+            "Invalid conditional macro name."
+          ],
+          "suspects": [
+            "Common.hlsl:#ifdef SHADER_API_XBOXONE // TODO: to move in .nda package in 21.1",
+            "UnityInput.hlsl:#ifndef DOTS_INSTANCING_ON // UnityPerDraw cbuffer doesn't exist with hybrid renderer"
+          ]
+        },
+        "ms": 27.6237,
+        "bytes": 24833448
+      },
+      "fields": null,
+      "valid": false,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              26,
+              15
+            ]
+          ],
+          "ok": false,
+          "query": null
+        },
+        "fixed": {
+          "got": [],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": false,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": false,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_ALPHATEST_ON",
+        "_PARALLAXMAP"
+      ],
+      "build": {
+        "result": {
+          "error": "preprocess",
+          "count": 0,
+          "Limitations": [
+            "Invalid conditional macro name."
+          ],
+          "suspects": [
+            "Common.hlsl:#ifdef SHADER_API_XBOXONE // TODO: to move in .nda package in 21.1",
+            "UnityInput.hlsl:#ifndef DOTS_INSTANCING_ON // UnityPerDraw cbuffer doesn't exist with hybrid renderer"
+          ]
+        },
+        "ms": 27.2039,
+        "bytes": 24717272
+      },
+      "fields": null,
+      "valid": false,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              26,
+              15
+            ]
+          ],
+          "ok": false,
+          "query": null
+        },
+        "fixed": {
+          "got": [],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": false,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              29,
+              10
+            ]
+          ],
+          "ok": false,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_PARALLAXMAP"
+      ],
+      "build": {
+        "result": {
+          "error": "preprocess",
+          "count": 0,
+          "Limitations": [
+            "Invalid conditional macro name."
+          ],
+          "suspects": [
+            "Common.hlsl:#ifdef SHADER_API_XBOXONE // TODO: to move in .nda package in 21.1",
+            "UnityInput.hlsl:#ifndef DOTS_INSTANCING_ON // UnityPerDraw cbuffer doesn't exist with hybrid renderer"
+          ]
+        },
+        "ms": 27.6097,
+        "bytes": 24595184
+      },
+      "fields": null,
+      "valid": false,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": false,
+          "query": null
+        },
+        "fixed": {
+          "got": [],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": false,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": false,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [],
+      "build": {
+        "result": {
+          "error": "preprocess",
+          "count": 0,
+          "Limitations": [
+            "Invalid conditional macro name."
+          ],
+          "suspects": [
+            "Common.hlsl:#ifdef SHADER_API_XBOXONE // TODO: to move in .nda package in 21.1",
+            "UnityInput.hlsl:#ifndef DOTS_INSTANCING_ON // UnityPerDraw cbuffer doesn't exist with hybrid renderer"
+          ]
+        },
+        "ms": 26.8121,
+        "bytes": 24611080
+      },
+      "fields": null,
+      "valid": false,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": false,
+          "query": null
+        },
+        "fixed": {
+          "got": [],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": false,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": false,
+          "query": null
+        }
+      }
+    }
+  ]
+}

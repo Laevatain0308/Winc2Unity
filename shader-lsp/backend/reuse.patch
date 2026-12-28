@@ -1,0 +1,195 @@
+diff --git a/src/ShaderLab.Preprocessing/GuardedExpansion.cs b/src/ShaderLab.Preprocessing/GuardedExpansion.cs
+--- a/src/ShaderLab.Preprocessing/GuardedExpansion.cs
++++ b/src/ShaderLab.Preprocessing/GuardedExpansion.cs
+@@ -26,6 +26,11 @@
+     public static class GuardedExpansion
+     {
+         public static GuardedExpansionResult Expand(ConditionalOutputFragment fragment, ConditionalMacroBindings macros, PresenceConditions conditions, CancellationToken cancellation = default)
++            => ExpandTracked(fragment, macros, conditions, cancellation, null);
++
++        internal static GuardedExpansionResult ExpandTracked(ConditionalOutputFragment fragment,
++            ConditionalMacroBindings macros, PresenceConditions conditions, CancellationToken cancellation,
++            ExpansionReads? reads)
+         {
+             cancellation.ThrowIfCancellationRequested();
+             conditions.And(fragment.Condition, conditions.True);
+@@ -72,6 +77,7 @@
+                     Scan();
+                     if (selected.Contains(name) || unbound.Contains(name)) { continue; }
+                     var bindings = macros.AtVersion(name, fragment.MacroVersion, cancellation);
++                    reads?.Record(name, bindings, conditions);
+                     // Absence is stable for this fragment's fixed macro version, across branches.
+                     if (bindings.Count == 0) { unbound.Add(name); continue; }
+                     selected.Add(name);
+@@ -129,6 +135,7 @@
+                     if (MacroEnvironment.Identifier(token.Text) && !selected.Contains(token.Text) && !unbound.Contains(token.Text))
+                     {
+                         var bindings = macros.AtVersion(token.Text, fragment.MacroVersion, cancellation);
++                        reads?.Record(token.Text, bindings, conditions);
+                         if (bindings.Count == 0) { unbound.Add(token.Text); }
+                         else
+                         {
+diff --git a/src/ShaderLab.Preprocessing/GuardedStructure.cs b/src/ShaderLab.Preprocessing/GuardedStructure.cs
+--- a/src/ShaderLab.Preprocessing/GuardedStructure.cs
++++ b/src/ShaderLab.Preprocessing/GuardedStructure.cs
+@@ -182,18 +182,8 @@
+                     if (ReferenceEquals(fragment.Condition, arena.False)) { continue; }
+                     // Small lexical chunks keep independent field macros local. Pending
+                     // expanded syntax is held by the structural frontier, not discarded.
+-                    var chunks = new List<MacroToken>(); int parentheses = 0;
+-                    var slices = new List<IReadOnlyList<MacroToken>>();
+-                    foreach (var token in fragment.Tokens)
+-                    {
+-                        cancellation.ThrowIfCancellationRequested(); chunks.Add(token);
+-                        if (token.Text == "(") { parentheses++; } else if (token.Text == ")") { parentheses--; }
+-                        if (token.Text == ";" && parentheses == 0) { slices.Add(chunks.AsReadOnly()); chunks = new List<MacroToken>(); }
+-                    }
+-                    if (chunks.Count != 0) { slices.Add(chunks.AsReadOnly()); }
+-                    foreach (var slice in slices)
+-                    {
+-                        var expanded = GuardedExpansion.Expand(new ConditionalOutputFragment(fragment.Condition, slice, fragment.IncludeInstance, fragment.MacroVersion), input.Macros, arena, cancellation);
++                    foreach (var expanded in ExpansionReuse.Expand(fragment, input.Macros, arena, cancellation))
++                    {
+                         if (expanded.Limitations.Count != 0) { details.AddRange(expanded.RejectionDetails.Take(16)); status = expanded.Status; limitations.AddRange(expanded.Limitations); throw new GuardedAnalysisException(expanded.Status, "Guarded structural expansion incomplete."); }
+                         var next = new List<State>();
+                         foreach (var state in frontier)
+diff --git a/src/ShaderLab.Preprocessing/ConditionalDirective.cs b/src/ShaderLab.Preprocessing/ConditionalDirective.cs
+--- a/src/ShaderLab.Preprocessing/ConditionalDirective.cs
++++ b/src/ShaderLab.Preprocessing/ConditionalDirective.cs
+@@ -15,6 +15,14 @@
+ 
+         private ConditionalDirective(MacroToken token, string name, string arguments)
+         { Token = token; Name = name; Arguments = arguments; }
++        // Arguments are physical-source syntax. Expansion and branch decisions
++        // still run under the current bindings, even for shared headers.
++        private IReadOnlyList<MacroToken>? operands;
++        internal IReadOnlyList<MacroToken> Operands(CancellationToken token)
++        {
++            token.ThrowIfCancellationRequested();
++            return operands ??= MacroEnvironment.Tokenize(Arguments.Trim(), Token.Uri, token);
++        }
+         internal MacroToken Token { get; }
+         internal string Name { get; }
+         internal string Arguments { get; }
+diff --git a/src/ShaderLab.Preprocessing/GuardedPreprocessor.cs b/src/ShaderLab.Preprocessing/GuardedPreprocessor.cs
+--- a/src/ShaderLab.Preprocessing/GuardedPreprocessor.cs
++++ b/src/ShaderLab.Preprocessing/GuardedPreprocessor.cs
+@@ -222,13 +222,14 @@
+                 // Expansion against conditional bindings belongs to declaration-local processing.
+                 output.Append(active, fragment.Tokens, instance, cancellation, macros.Version);
+             }
+-            PresenceCondition Predicate(string expression, PresenceCondition relevant)
+-            {
++            PresenceCondition Predicate(ConditionalDirective directive, PresenceCondition relevant)
++            {
++                string expression = directive.Arguments.Trim();
+                 relevant = Clean(relevant);
+                 if (ReferenceEquals(relevant, conditions.False)) { return conditions.False; }
+                 // Unknown identifiers may expand to operators, changing precedence even
+                 // when short-circuit evaluation of the unexpanded spelling looks definite.
+-                var operands = MacroEnvironment.Tokenize(expression, uri, cancellation);
++                var operands = directive.Operands(cancellation);
+                 var spellings = operands.Select(t => t.Text).ToList();
+                 bool negateDefined = spellings.Count > 0 && spellings[0] == "!";
+                 if (negateDefined) { spellings.RemoveAt(0); }
+@@ -347,13 +348,13 @@
+                     {
+                         if (stack.Count >= 32) { throw new GuardedAnalysisException(GuardedAnalysisStatus.BudgetExceeded, "Guarded conditional nesting budget exceeded."); }
+                         PresenceCondition predicate;
+-                        if (name == "if") { predicate = Predicate(argument, active); }
++                        if (name == "if") { predicate = Predicate(directive, active); }
+                         else if (ReferenceEquals(active, conditions.False)) { predicate = conditions.False; }
+                         else
+                         {
+                             // Parse the written operand before macro expansion. Wrapping raw
+                             // text in defined(...) lets a trailing // comment swallow the close.
+-                            var operands = MacroEnvironment.Tokenize(argument, uri, cancellation);
++                            var operands = directive.Operands(cancellation);
+                             if (operands.Count != 1 || !MacroEnvironment.Identifier(operands[0].Text))
+                             { throw new GuardedAnalysisException(GuardedAnalysisStatus.Unsupported, "Invalid guarded defined operand."); }
+                             predicate = Defined(operands[0].Text);
+@@ -364,7 +365,7 @@
+                     else if (name == "elif" || name == "else")
+                     {
+                         if (stack.Count == 0 || stack.Peek().Else) { status = GuardedAnalysisStatus.Unsupported; limitations.Add("Misplaced guarded alternate."); break; }
+-                        var branch = stack.Pop(); var predicate = name == "else" ? conditions.True : Predicate(argument, Clean(branch.Remainder));
++                        var branch = stack.Pop(); var predicate = name == "else" ? conditions.True : Predicate(directive, Clean(branch.Remainder));
+                         active = Clean(conditions.And(branch.Remainder, predicate));
+                         stack.Push((branch.Parent, conditions.And(branch.Remainder, conditions.Not(predicate)), name == "else"));
+                     }
+@@ -375,7 +376,7 @@
+                     }
+                     else if (!ReferenceEquals(active, conditions.False) && (name == "define" || name == "undef"))
+                     {
+-                        var tokens = MacroEnvironment.Tokenize(argument, uri, cancellation);
++                        var tokens = directive.Operands(cancellation);
+                         if (tokens.Count == 0 || !MacroEnvironment.Identifier(tokens[0].Text)) { status = GuardedAnalysisStatus.Unsupported; limitations.Add("Invalid guarded macro name."); break; }
+                         if (name == "undef")
+                         {
+@@ -403,11 +404,11 @@
+                     else if (!ReferenceEquals(active, conditions.False) && name == "pragma" && (IsShaderMetadataPragma(argument) || IsFragmentPrecisionPragma(argument, cancellation)))
+                     { /* Variant keywords remain symbolic; metadata does not define macros. */ }
+                     else if (!ReferenceEquals(active, conditions.False) && name == "pragma" && argument.StartsWith("warning", StringComparison.Ordinal)
+-                        && MacroEnvironment.Tokenize(argument, uri, cancellation).FirstOrDefault()?.Text == "warning")
++                        && directive.Operands(cancellation).FirstOrDefault()?.Text == "warning")
+                     { /* Compiler diagnostic policy does not change token binding. */ }
+                     else if (!ReferenceEquals(active, conditions.False) && (name == "include" || name == "include_with_pragmas") && (include != null || dependencyResolver != null))
+                     {
+-                        var pathTokens = MacroEnvironment.Tokenize(argument, uri, cancellation);
++                        var pathTokens = directive.Operands(cancellation);
+                         var fragment = new ConditionalOutputFragment(active, pathTokens, instance, macros.Version);
+                         var paths = GuardedExpansion.Expand(fragment, macros, conditions, cancellation);
+                         if (paths.Limitations.Count != 0) { throw new GuardedAnalysisException(paths.Status, string.Join("; ", paths.Limitations.Take(8))); }
+diff --git a/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs b/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs
+--- a/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs
+@@ -136,6 +136,7 @@
+                 return new GuardedDeclarations(new List<GuardedDeclaration>(), new List<string> { "Guarded declaration cumulative parse-token budget exceeded (consumed=" + (maximumParsedTokens - remainingTokens) + ", requested=" + requestedTokens + ", limit=" + maximumParsedTokens + ", uniqueStructureTokens=" + uniqueTokens.Count + ", regions=" + structure.Declarations.Count + ")." }) { Status = GuardedAnalysisStatus.BudgetExceeded };
+             }
+             var members = new List<GuardedAggregateMember>();
++            var byScope = structure.Declarations.ToLookup(d => d.Scope);
+             foreach (var scope in structure.Scopes.Where(s => s.Kind == "struct"))
+             {
+                 cancellation.ThrowIfCancellationRequested();
+@@ -152,7 +153,7 @@
+                 foreach (var symbol in container.Semantics.RootScope.Symbols)
+                 { declarations.Add(new GuardedDeclaration(scope.Condition, scope.IncludeInstance, symbol, container, scope.Id)); }
+                 analyses.Add(new GuardedRegionAnalysis(scope.Ordinal, scope.Condition, scope.IncludeInstance, container));
+-                foreach (var field in structure.Declarations.Where(d => d.Scope == scope.Id))
++                foreach (var field in byScope[scope.Id])
+                 {
+                     if (!Charge((long)scope.Header.Count + field.Tokens.Count + 2)) { return BudgetFailure(); }
+                     var contextual = scope.Header.Concat(field.Tokens).Concat(new[] { scope.Closing, new MacroToken(";", scope.Closing.Uri, scope.Closing.Span) }).ToList();
+diff --git a/src/ShaderLab.Workspaces/WorkspaceFiles.cs b/src/ShaderLab.Workspaces/WorkspaceFiles.cs
+--- a/src/ShaderLab.Workspaces/WorkspaceFiles.cs
++++ b/src/ShaderLab.Workspaces/WorkspaceFiles.cs
+@@ -59,11 +59,28 @@
+             result.Sort((a, b) => PathComparer.Compare(a.Path, b.Path));
+             return result.AsReadOnly();
+         }
++        // Opt in only for the serialized program worker. One overlay map per
++        // editor mutation, not a full document scan for every include stat.
++        private System.Collections.Generic.Dictionary<string, WorkspaceFile>? overlays;
++        public void RefreshOverlays()
++        {
++            var next = new System.Collections.Generic.Dictionary<string, WorkspaceFile>(PathComparer);
++            foreach (var file in CaptureOverlays()) next.TryAdd(file.Path, file);
++            overlays = next;
++        }
+         internal WorkspaceFile? ReadInventory(string path) => new WorkspaceFileProvider(documents).Read(path);
+         public WorkspaceFile? Read(string path)
+         {
+             string normalized = Normalize(path);
+-            foreach (OpenDocument document in documents.CaptureAll())
++            if (overlays != null)
++            {
++                if (overlays.TryGetValue(normalized, out var file))
++                {
++                    CheckLength(file.Snapshot.Length);
++                    return file;
++                }
++            }
++            else foreach (OpenDocument document in documents.CaptureAll())
+             {
+                 if (System.Uri.TryCreate(document.Uri, UriKind.Absolute, out Uri? uri) && uri.IsFile && PathComparer.Equals(Normalize(uri.LocalPath), normalized))
+                 {

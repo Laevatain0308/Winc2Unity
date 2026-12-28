@@ -1,0 +1,864 @@
+{
+  "project": "MMD",
+  "engine": "guard",
+  "targets": {
+    "uv": [
+      "MmdCommon.hlsl",
+      327,
+      11
+    ],
+    "fixed": [
+      "MmdCommon.hlsl",
+      325,
+      11
+    ]
+  },
+  "entry_target": [
+    "MmdCommon.hlsl",
+    342,
+    17
+  ],
+  "hashes": [
+    "02667ba02ef00c144f0b372d817b7cc8e7045b6b2c1ccfa6d05f200467263233",
+    "e76636b8ac9272c82aaf30cd3eb8a6b82f881c2fcf0a8c9cb016c56d3c709f32"
+  ],
+  "host": {
+    "result": {
+      "plans": 6
+    },
+    "ms": 38.2502,
+    "bytes": 1717944
+  },
+  "entry": {
+    "result": {
+      "status": "Accepted",
+      "query": "declarations",
+      "hits": [
+        {
+          "uri": "file:///ROOT/Assets/MMD/Runtime/Rendering/Shaders/MmdCommon.hlsl",
+          "line": 342,
+          "col": 17
+        }
+      ],
+      "problem": null,
+      "Limitations": [],
+      "pp": [],
+      "symbols": 1284,
+      "names": null,
+      "fields": null,
+      "completion": null
+    },
+    "ms": 325.9435,
+    "bytes": 184241872
+  },
+  "entry_hits": [
+    [
+      "MmdCommon.hlsl",
+      342,
+      17
+    ]
+  ],
+  "startToEntryMs": 407.91524999999854,
+  "rssKiB": [
+    [
+      140560
+    ],
+    [
+      234944
+    ],
+    [
+      230480
+    ],
+    [
+      298560
+    ],
+    [
+      246960
+    ],
+    [
+      246960
+    ]
+  ],
+  "states": [
+    {
+      "flags": [],
+      "build": {
+        "result": {
+          "status": "Accepted",
+          "query": "Resolved",
+          "hits": [
+            {
+              "uri": "file:///ROOT/Assets/MMD/Runtime/Rendering/Shaders/MmdCommon.hlsl",
+              "line": 325,
+              "col": 11
+            }
+          ],
+          "problem": null,
+          "Limitations": [],
+          "pp": [],
+          "symbols": 1284,
+          "names": null,
+          "fields": [
+            "positionOS"
+          ],
+          "completion": "Resolved"
+        },
+        "ms": 226.6311,
+        "bytes": 84943896
+      },
+      "fields": [
+        "positionOS"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": "UnsupportedContext"
+        },
+        "fixed": {
+          "got": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": "Resolved"
+        }
+      }
+    },
+    {
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "build": {
+        "result": {
+          "status": "Accepted",
+          "query": "Resolved",
+          "hits": [
+            {
+              "uri": "file:///ROOT/Assets/MMD/Runtime/Rendering/Shaders/MmdCommon.hlsl",
+              "line": 325,
+              "col": 11
+            }
+          ],
+          "problem": null,
+          "Limitations": [],
+          "pp": [],
+          "symbols": 1287,
+          "names": null,
+          "fields": [
+            "positionOS",
+            "uv"
+          ],
+          "completion": "Resolved"
+        },
+        "ms": 172.8021,
+        "bytes": 84363944
+      },
+      "fields": [
+        "positionOS",
+        "uv"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [
+            [
+              "MmdCommon.hlsl",
+              327,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              327,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": "Resolved"
+        },
+        "fixed": {
+          "got": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": "Resolved"
+        }
+      }
+    },
+    {
+      "flags": [],
+      "build": {
+        "result": {
+          "status": "Accepted",
+          "query": "Resolved",
+          "hits": [
+            {
+              "uri": "file:///ROOT/Assets/MMD/Runtime/Rendering/Shaders/MmdCommon.hlsl",
+              "line": 325,
+              "col": 11
+            }
+          ],
+          "problem": null,
+          "Limitations": [],
+          "pp": [],
+          "symbols": 1284,
+          "names": null,
+          "fields": [
+            "positionOS"
+          ],
+          "completion": "Resolved"
+        },
+        "ms": 212.1143,
+        "bytes": 82810280
+      },
+      "fields": [
+        "positionOS"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": "UnsupportedContext"
+        },
+        "fixed": {
+          "got": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": "Resolved"
+        }
+      }
+    }
+  ],
+  "hot": [
+    {
+      "ms": 0.443,
+      "bytes": 332968,
+      "wall": 0.473333,
+      "ok": true
+    },
+    {
+      "ms": 0.4333,
+      "bytes": 332968,
+      "wall": 0.463917,
+      "ok": true
+    },
+    {
+      "ms": 0.4176,
+      "bytes": 332968,
+      "wall": 0.447875,
+      "ok": true
+    },
+    {
+      "ms": 0.4366,
+      "bytes": 332968,
+      "wall": 0.462875,
+      "ok": true
+    },
+    {
+      "ms": 0.4236,
+      "bytes": 332968,
+      "wall": 0.450708,
+      "ok": true
+    },
+    {
+      "ms": 0.4349,
+      "bytes": 332968,
+      "wall": 0.461834,
+      "ok": true
+    },
+    {
+      "ms": 0.4149,
+      "bytes": 332968,
+      "wall": 0.449833,
+      "ok": true
+    },
+    {
+      "ms": 0.419,
+      "bytes": 332968,
+      "wall": 0.444084,
+      "ok": true
+    },
+    {
+      "ms": 0.4306,
+      "bytes": 332968,
+      "wall": 0.45625,
+      "ok": true
+    },
+    {
+      "ms": 0.4236,
+      "bytes": 332968,
+      "wall": 0.45075,
+      "ok": true
+    },
+    {
+      "ms": 2.1691,
+      "bytes": 334184,
+      "wall": 2.20325,
+      "ok": true
+    },
+    {
+      "ms": 0.4144,
+      "bytes": 332968,
+      "wall": 0.441667,
+      "ok": true
+    },
+    {
+      "ms": 0.412,
+      "bytes": 332968,
+      "wall": 0.443541,
+      "ok": true
+    },
+    {
+      "ms": 2.9492,
+      "bytes": 332968,
+      "wall": 2.990084,
+      "ok": true
+    },
+    {
+      "ms": 0.4935,
+      "bytes": 332968,
+      "wall": 0.539583,
+      "ok": true
+    },
+    {
+      "ms": 0.4189,
+      "bytes": 332968,
+      "wall": 0.454667,
+      "ok": true
+    },
+    {
+      "ms": 0.4005,
+      "bytes": 332968,
+      "wall": 0.431625,
+      "ok": true
+    },
+    {
+      "ms": 2.9335,
+      "bytes": 332968,
+      "wall": 2.969875,
+      "ok": true
+    },
+    {
+      "ms": 0.4145,
+      "bytes": 332968,
+      "wall": 0.445209,
+      "ok": true
+    },
+    {
+      "ms": 0.4108,
+      "bytes": 332968,
+      "wall": 0.442833,
+      "ok": true
+    },
+    {
+      "ms": 2.9228,
+      "bytes": 332968,
+      "wall": 2.975667,
+      "ok": true
+    },
+    {
+      "ms": 0.4307,
+      "bytes": 332968,
+      "wall": 0.474167,
+      "ok": true
+    },
+    {
+      "ms": 0.3977,
+      "bytes": 332968,
+      "wall": 0.4275,
+      "ok": true
+    },
+    {
+      "ms": 0.387,
+      "bytes": 332968,
+      "wall": 0.414875,
+      "ok": true
+    },
+    {
+      "ms": 2.9203,
+      "bytes": 332968,
+      "wall": 2.952417,
+      "ok": true
+    },
+    {
+      "ms": 0.3837,
+      "bytes": 332968,
+      "wall": 0.4115,
+      "ok": true
+    },
+    {
+      "ms": 0.41,
+      "bytes": 332968,
+      "wall": 0.438292,
+      "ok": true
+    },
+    {
+      "ms": 2.9254,
+      "bytes": 332968,
+      "wall": 2.954875,
+      "ok": true
+    },
+    {
+      "ms": 0.4102,
+      "bytes": 332968,
+      "wall": 0.438958,
+      "ok": true
+    },
+    {
+      "ms": 0.4237,
+      "bytes": 332968,
+      "wall": 0.448125,
+      "ok": true
+    }
+  ],
+  "switch": [
+    {
+      "ms": 232.0764,
+      "bytes": 85244888,
+      "wall": 232.196416,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 135.4092,
+      "bytes": 81510776,
+      "wall": 135.523291,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 171.9917,
+      "bytes": 79356456,
+      "wall": 172.113125,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 164.6329,
+      "bytes": 82375960,
+      "wall": 164.756125,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 147.4355,
+      "bytes": 79501432,
+      "wall": 147.55375,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 196.6545,
+      "bytes": 77997032,
+      "wall": 196.779958,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 91.0353,
+      "bytes": 82655232,
+      "wall": 91.654708,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 157.8941,
+      "bytes": 80887784,
+      "wall": 158.019083,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 128.3418,
+      "bytes": 83114160,
+      "wall": 128.460708,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 128.9343,
+      "bytes": 81304680,
+      "wall": 129.04,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 150.707,
+      "bytes": 86278328,
+      "wall": 150.821625,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 108.8992,
+      "bytes": 80747536,
+      "wall": 109.0115,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 186.6026,
+      "bytes": 81129472,
+      "wall": 186.719917,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 183.134,
+      "bytes": 85470832,
+      "wall": 183.261791,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 159.218,
+      "bytes": 84274736,
+      "wall": 159.324875,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 129.4686,
+      "bytes": 83789600,
+      "wall": 129.578667,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 139.7938,
+      "bytes": 81939624,
+      "wall": 139.90825,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 132.59,
+      "bytes": 85343064,
+      "wall": 132.703167,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 150.8467,
+      "bytes": 81110192,
+      "wall": 150.960083,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 110.8977,
+      "bytes": 79333936,
+      "wall": 110.997167,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 193.7554,
+      "bytes": 85246672,
+      "wall": 193.867,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 97.667,
+      "bytes": 86504416,
+      "wall": 97.782917,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 160.1836,
+      "bytes": 82472704,
+      "wall": 160.303542,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 134.6635,
+      "bytes": 83121208,
+      "wall": 134.782916,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 132.5427,
+      "bytes": 80051200,
+      "wall": 132.652792,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 136.6242,
+      "bytes": 82823640,
+      "wall": 136.727708,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 136.5646,
+      "bytes": 82948144,
+      "wall": 136.675,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 110.8937,
+      "bytes": 81460624,
+      "wall": 111.005708,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 144.8545,
+      "bytes": 79890048,
+      "wall": 144.949541,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "ms": 135.8612,
+      "bytes": 82552400,
+      "wall": 135.954208,
+      "ok": true,
+      "variant_ok": true
+    }
+  ],
+  "edit": [
+    {
+      "ms": 120.8674,
+      "bytes": 86342624,
+      "wall": 121.151709,
+      "ok": true
+    },
+    {
+      "ms": 191.9825,
+      "bytes": 89515016,
+      "wall": 192.253333,
+      "ok": true
+    },
+    {
+      "ms": 102.2602,
+      "bytes": 83583976,
+      "wall": 102.544625,
+      "ok": true
+    },
+    {
+      "ms": 143.4947,
+      "bytes": 85177360,
+      "wall": 143.780917,
+      "ok": true
+    },
+    {
+      "ms": 121.1473,
+      "bytes": 85913344,
+      "wall": 121.45075,
+      "ok": true
+    },
+    {
+      "ms": 155.7561,
+      "bytes": 82501944,
+      "wall": 156.036708,
+      "ok": true
+    },
+    {
+      "ms": 123.3875,
+      "bytes": 88198848,
+      "wall": 123.610791,
+      "ok": true
+    },
+    {
+      "ms": 130.7914,
+      "bytes": 84755176,
+      "wall": 131.014833,
+      "ok": true
+    },
+    {
+      "ms": 133.292,
+      "bytes": 81569776,
+      "wall": 133.523584,
+      "ok": true
+    },
+    {
+      "ms": 163.6438,
+      "bytes": 80967072,
+      "wall": 163.879625,
+      "ok": true
+    },
+    {
+      "ms": 136.266,
+      "bytes": 83012320,
+      "wall": 139.020041,
+      "ok": true
+    },
+    {
+      "ms": 158.6555,
+      "bytes": 83287096,
+      "wall": 158.879958,
+      "ok": true
+    },
+    {
+      "ms": 124.7205,
+      "bytes": 86624416,
+      "wall": 124.933166,
+      "ok": true
+    },
+    {
+      "ms": 138.2372,
+      "bytes": 85950528,
+      "wall": 138.486708,
+      "ok": true
+    },
+    {
+      "ms": 152.8839,
+      "bytes": 82973104,
+      "wall": 159.260541,
+      "ok": true
+    },
+    {
+      "ms": 142.099,
+      "bytes": 85708400,
+      "wall": 142.321709,
+      "ok": true
+    },
+    {
+      "ms": 163.4623,
+      "bytes": 83206488,
+      "wall": 163.687792,
+      "ok": true
+    },
+    {
+      "ms": 108.9908,
+      "bytes": 84343208,
+      "wall": 109.203875,
+      "ok": true
+    },
+    {
+      "ms": 150.7525,
+      "bytes": 81357256,
+      "wall": 150.976875,
+      "ok": true
+    },
+    {
+      "ms": 119.8366,
+      "bytes": 83985576,
+      "wall": 120.076667,
+      "ok": true
+    },
+    {
+      "ms": 138.8516,
+      "bytes": 84122992,
+      "wall": 139.09625,
+      "ok": true
+    },
+    {
+      "ms": 126.9536,
+      "bytes": 87105336,
+      "wall": 127.221958,
+      "ok": true
+    },
+    {
+      "ms": 144.282,
+      "bytes": 86197992,
+      "wall": 144.505209,
+      "ok": true
+    },
+    {
+      "ms": 165.3162,
+      "bytes": 82831880,
+      "wall": 165.578417,
+      "ok": true
+    },
+    {
+      "ms": 135.0239,
+      "bytes": 85787624,
+      "wall": 135.261292,
+      "ok": true
+    },
+    {
+      "ms": 153.4401,
+      "bytes": 85652312,
+      "wall": 153.687167,
+      "ok": true
+    },
+    {
+      "ms": 124.87,
+      "bytes": 86145888,
+      "wall": 125.092584,
+      "ok": true
+    },
+    {
+      "ms": 136.8477,
+      "bytes": 88986296,
+      "wall": 137.063958,
+      "ok": true
+    },
+    {
+      "ms": 149.6362,
+      "bytes": 87455040,
+      "wall": 149.848292,
+      "ok": true
+    },
+    {
+      "ms": 143.3258,
+      "bytes": 86904456,
+      "wall": 143.549,
+      "ok": true
+    }
+  ],
+  "typing_": {
+    "fields": [],
+    "completion": "UnsupportedContext",
+    "status": "Unsupported",
+    "uv": false
+  },
+  "typing_u": {
+    "fields": [
+      "uv"
+    ],
+    "completion": "Resolved",
+    "status": "Accepted",
+    "uv": true
+  }
+}

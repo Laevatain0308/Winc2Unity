@@ -1,0 +1,10 @@
+disk/overlay checks 36
+warm4 4 4 62.72 167.5
+rotate4 48 48 1.18 175.2
+warm6 6 6 1.58 175.8
+rotate6 72 72 1.35 184.0
+declaration 24 24 1.44 181.8
+dependency 24 24 1.67 191.4
+macro 24 24 1.8 196.8
+distinct 24 24 49.47 215.4
+restore 5 5 82.19 285.6

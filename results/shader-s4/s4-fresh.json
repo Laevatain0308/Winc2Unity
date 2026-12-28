@@ -1,0 +1,308 @@
+{
+  "entry": [
+    {
+      "project": "MMD4Unity",
+      "ok": true,
+      "ms": 80.807042,
+      "rssMiB": 77.90625
+    },
+    {
+      "project": "MMD4Unity",
+      "ok": true,
+      "ms": 105.067,
+      "rssMiB": 78.03125
+    },
+    {
+      "project": "MMD4Unity",
+      "ok": true,
+      "ms": 103.9165,
+      "rssMiB": 78.40625
+    },
+    {
+      "project": "MMD4Unity",
+      "ok": true,
+      "ms": 102.167584,
+      "rssMiB": 78.1875
+    },
+    {
+      "project": "MMD4Unity",
+      "ok": true,
+      "ms": 101.469125,
+      "rssMiB": 78.296875
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 112.763208,
+      "rssMiB": 76.984375
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 118.031958,
+      "rssMiB": 77.109375
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 113.492334,
+      "rssMiB": 77.078125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 116.998041,
+      "rssMiB": 77.109375
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 116.104417,
+      "rssMiB": 77.015625
+    }
+  ],
+  "firstMember": [
+    {
+      "project": "MMD4Unity",
+      "ok": true,
+      "ms": 399.828208,
+      "rssMiB": 197.0625
+    },
+    {
+      "project": "MMD4Unity",
+      "ok": true,
+      "ms": 399.119333,
+      "rssMiB": 198.5625
+    },
+    {
+      "project": "MMD4Unity",
+      "ok": true,
+      "ms": 397.549083,
+      "rssMiB": 198.4375
+    },
+    {
+      "project": "MMD4Unity",
+      "ok": true,
+      "ms": 393.513083,
+      "rssMiB": 198.4375
+    },
+    {
+      "project": "MMD4Unity",
+      "ok": true,
+      "ms": 393.55675,
+      "rssMiB": 198.6875
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 173.489166,
+      "rssMiB": 137.421875
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 174.237666,
+      "rssMiB": 137.53125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 172.099333,
+      "rssMiB": 136.6875
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 183.734,
+      "rssMiB": 136.578125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 178.733375,
+      "rssMiB": 136.6875
+    }
+  ],
+  "newEdits": [
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 73.248417,
+      "rssMiB": 149.875
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 54.271458,
+      "rssMiB": 153.53125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 53.638125,
+      "rssMiB": 164.25
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 41.16275,
+      "rssMiB": 177.71875
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 64.912292,
+      "rssMiB": 185.53125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 51.306875,
+      "rssMiB": 189.703125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 66.392583,
+      "rssMiB": 188.890625
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 52.269458,
+      "rssMiB": 187.515625
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 79.185542,
+      "rssMiB": 187.65625
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 53.414709,
+      "rssMiB": 189.75
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 51.793916,
+      "rssMiB": 188.15625
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 68.363375,
+      "rssMiB": 187.703125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 52.118083,
+      "rssMiB": 191.90625
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 42.730875,
+      "rssMiB": 192.859375
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 67.995459,
+      "rssMiB": 192.546875
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 48.718875,
+      "rssMiB": 191.453125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 51.802792,
+      "rssMiB": 189.65625
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 63.45325,
+      "rssMiB": 188.453125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 49.686,
+      "rssMiB": 191.75
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 54.347459,
+      "rssMiB": 190.3125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 52.6065,
+      "rssMiB": 192.359375
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 74.796333,
+      "rssMiB": 194.0
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 52.628709,
+      "rssMiB": 192.578125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 57.877916,
+      "rssMiB": 193.921875
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 41.024666,
+      "rssMiB": 193.828125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 41.286584,
+      "rssMiB": 192.71875
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 56.37625,
+      "rssMiB": 195.0
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 39.993209,
+      "rssMiB": 193.578125
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 60.332333,
+      "rssMiB": 194.484375
+    },
+    {
+      "project": "LaevatainRenderPipeline",
+      "ok": true,
+      "ms": 38.475958,
+      "rssMiB": 194.71875
+    }
+  ]
+}

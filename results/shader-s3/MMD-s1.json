@@ -1,0 +1,607 @@
+{
+  "project": "MMD",
+  "engine": "s1",
+  "targets": {
+    "uv": [
+      "MmdCommon.hlsl",
+      327,
+      11
+    ],
+    "fixed": [
+      "MmdCommon.hlsl",
+      325,
+      11
+    ]
+  },
+  "entry_target": [
+    "MmdCommon.hlsl",
+    342,
+    17
+  ],
+  "hashes": [
+    "02667ba02ef00c144f0b372d817b7cc8e7045b6b2c1ccfa6d05f200467263233",
+    "e76636b8ac9272c82aaf30cd3eb8a6b82f881c2fcf0a8c9cb016c56d3c709f32"
+  ],
+  "host": null,
+  "contextCount": 20,
+  "context": {
+    "entryPoints": [
+      "MmdDepthVertex",
+      "MmdDepthFragment"
+    ],
+    "id": "Assets/MMD/Runtime/Rendering/Shaders/MmdClassic.shader:DepthOnly:1",
+    "keywordCount": 1,
+    "keywords": [
+      "_ALPHATEST_ON"
+    ],
+    "label": "MmdClassic.shader:DepthOnly",
+    "passName": "DepthOnly",
+    "target": 30
+  },
+  "entry_hits": [
+    [
+      "MmdCommon.hlsl",
+      342,
+      17
+    ]
+  ],
+  "startToEntryMs": 445.39595899999995,
+  "rssKiB": [
+    [
+      32800,
+      149408
+    ],
+    [
+      32976,
+      250496
+    ],
+    [
+      32976,
+      253248
+    ],
+    [
+      33152,
+      253248
+    ],
+    [
+      33600,
+      258992
+    ],
+    [
+      33616,
+      259072
+    ]
+  ],
+  "states": [
+    {
+      "flags": [],
+      "fields": [
+        "positionOS"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "fields": [
+        "positionOS",
+        "uv"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [
+            [
+              "MmdCommon.hlsl",
+              327,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              327,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [],
+      "fields": [
+        "positionOS"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        }
+      }
+    }
+  ],
+  "hot": [
+    {
+      "wall": 1.169916,
+      "ok": true
+    },
+    {
+      "wall": 1.29425,
+      "ok": true
+    },
+    {
+      "wall": 1.244833,
+      "ok": true
+    },
+    {
+      "wall": 1.148042,
+      "ok": true
+    },
+    {
+      "wall": 1.13075,
+      "ok": true
+    },
+    {
+      "wall": 1.205958,
+      "ok": true
+    },
+    {
+      "wall": 1.177958,
+      "ok": true
+    },
+    {
+      "wall": 1.138208,
+      "ok": true
+    },
+    {
+      "wall": 1.202042,
+      "ok": true
+    },
+    {
+      "wall": 1.148958,
+      "ok": true
+    },
+    {
+      "wall": 1.25875,
+      "ok": true
+    },
+    {
+      "wall": 1.249083,
+      "ok": true
+    },
+    {
+      "wall": 1.554,
+      "ok": true
+    },
+    {
+      "wall": 7.397458,
+      "ok": true
+    },
+    {
+      "wall": 1.198084,
+      "ok": true
+    },
+    {
+      "wall": 1.20425,
+      "ok": true
+    },
+    {
+      "wall": 1.221791,
+      "ok": true
+    },
+    {
+      "wall": 1.140459,
+      "ok": true
+    },
+    {
+      "wall": 1.177208,
+      "ok": true
+    },
+    {
+      "wall": 1.1225,
+      "ok": true
+    },
+    {
+      "wall": 1.235625,
+      "ok": true
+    },
+    {
+      "wall": 1.419625,
+      "ok": true
+    },
+    {
+      "wall": 1.373208,
+      "ok": true
+    },
+    {
+      "wall": 1.185916,
+      "ok": true
+    },
+    {
+      "wall": 1.0965,
+      "ok": true
+    },
+    {
+      "wall": 1.149667,
+      "ok": true
+    },
+    {
+      "wall": 1.109,
+      "ok": true
+    },
+    {
+      "wall": 1.093209,
+      "ok": true
+    },
+    {
+      "wall": 1.123667,
+      "ok": true
+    },
+    {
+      "wall": 1.095667,
+      "ok": true
+    }
+  ],
+  "switch": [
+    {
+      "wall": 2.330875,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.287417,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.265792,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.47,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.714417,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.353875,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.462542,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.131792,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.634375,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.140583,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.281166,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.295875,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.387125,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.47225,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.568,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.359291,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.424458,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.375833,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.213,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.272667,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.227,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.167375,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.308916,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.24675,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.793625,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.199333,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.284084,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.306958,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.284791,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 2.371292,
+      "ok": true,
+      "variant_ok": true
+    }
+  ],
+  "edit": [
+    {
+      "wall": 252.257541,
+      "ok": true
+    },
+    {
+      "wall": 245.592583,
+      "ok": true
+    },
+    {
+      "wall": 255.581958,
+      "ok": true
+    },
+    {
+      "wall": 221.079,
+      "ok": true
+    },
+    {
+      "wall": 192.61975,
+      "ok": true
+    },
+    {
+      "wall": 190.515541,
+      "ok": true
+    },
+    {
+      "wall": 166.430666,
+      "ok": true
+    },
+    {
+      "wall": 216.529292,
+      "ok": true
+    },
+    {
+      "wall": 116.293541,
+      "ok": true
+    },
+    {
+      "wall": 178.746708,
+      "ok": true
+    },
+    {
+      "wall": 152.96275,
+      "ok": true
+    },
+    {
+      "wall": 160.575375,
+      "ok": true
+    },
+    {
+      "wall": 145.199792,
+      "ok": true
+    },
+    {
+      "wall": 168.418125,
+      "ok": true
+    },
+    {
+      "wall": 145.84275,
+      "ok": true
+    },
+    {
+      "wall": 138.697667,
+      "ok": true
+    },
+    {
+      "wall": 144.256583,
+      "ok": true
+    },
+    {
+      "wall": 139.526833,
+      "ok": true
+    },
+    {
+      "wall": 136.592083,
+      "ok": true
+    },
+    {
+      "wall": 142.471,
+      "ok": true
+    },
+    {
+      "wall": 158.508458,
+      "ok": true
+    },
+    {
+      "wall": 160.269375,
+      "ok": true
+    },
+    {
+      "wall": 113.766542,
+      "ok": true
+    },
+    {
+      "wall": 200.575584,
+      "ok": true
+    },
+    {
+      "wall": 196.612792,
+      "ok": true
+    },
+    {
+      "wall": 175.829333,
+      "ok": true
+    },
+    {
+      "wall": 140.738083,
+      "ok": true
+    },
+    {
+      "wall": 158.563375,
+      "ok": true
+    },
+    {
+      "wall": 169.094875,
+      "ok": true
+    },
+    {
+      "wall": 116.836416,
+      "ok": true
+    }
+  ],
+  "typing_": {
+    "fields": [
+      "positionOS",
+      "uv"
+    ],
+    "completion": null,
+    "status": null,
+    "uv": true
+  },
+  "typing_u": {
+    "fields": [
+      "uv"
+    ],
+    "completion": null,
+    "status": null,
+    "uv": true
+  }
+}

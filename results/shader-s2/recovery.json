@@ -1,0 +1,272 @@
+{
+  "MMD": [
+    {
+      "engine": "s1",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "",
+      "fields": [
+        "positionOS",
+        "uv"
+      ],
+      "expected": [
+        "positionOS",
+        "uv"
+      ],
+      "ok": true,
+      "status": null
+    },
+    {
+      "engine": "s1",
+      "flags": [],
+      "token": "",
+      "fields": [
+        "positionOS"
+      ],
+      "expected": [
+        "positionOS"
+      ],
+      "ok": true,
+      "status": null
+    },
+    {
+      "engine": "s1",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "",
+      "fields": [
+        "positionOS",
+        "uv"
+      ],
+      "expected": [
+        "positionOS",
+        "uv"
+      ],
+      "ok": true,
+      "status": null
+    },
+    {
+      "engine": "guard",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "",
+      "fields": [],
+      "expected": [
+        "positionOS",
+        "uv"
+      ],
+      "ok": false,
+      "status": "UnsupportedContext"
+    },
+    {
+      "engine": "guard",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "__s2_cursor",
+      "fields": [
+        "positionOS",
+        "uv"
+      ],
+      "expected": [
+        "positionOS",
+        "uv"
+      ],
+      "ok": true,
+      "status": "Resolved"
+    },
+    {
+      "engine": "guard",
+      "flags": [],
+      "token": "",
+      "fields": [],
+      "expected": [
+        "positionOS"
+      ],
+      "ok": false,
+      "status": "UnsupportedContext"
+    },
+    {
+      "engine": "guard",
+      "flags": [],
+      "token": "__s2_cursor",
+      "fields": [
+        "positionOS"
+      ],
+      "expected": [
+        "positionOS"
+      ],
+      "ok": true,
+      "status": "Resolved"
+    },
+    {
+      "engine": "guard",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "",
+      "fields": [],
+      "expected": [
+        "positionOS",
+        "uv"
+      ],
+      "ok": false,
+      "status": "UnsupportedContext"
+    },
+    {
+      "engine": "guard",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "__s2_cursor",
+      "fields": [
+        "positionOS",
+        "uv"
+      ],
+      "expected": [
+        "positionOS",
+        "uv"
+      ],
+      "ok": true,
+      "status": "Resolved"
+    }
+  ],
+  "LRP": [
+    {
+      "engine": "s1",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "",
+      "fields": [
+        "positionCS",
+        "uv"
+      ],
+      "expected": [
+        "positionCS",
+        "uv"
+      ],
+      "ok": true,
+      "status": null
+    },
+    {
+      "engine": "s1",
+      "flags": [],
+      "token": "",
+      "fields": [
+        "positionCS"
+      ],
+      "expected": [
+        "positionCS"
+      ],
+      "ok": true,
+      "status": null
+    },
+    {
+      "engine": "s1",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "",
+      "fields": [
+        "positionCS",
+        "uv"
+      ],
+      "expected": [
+        "positionCS",
+        "uv"
+      ],
+      "ok": true,
+      "status": null
+    },
+    {
+      "engine": "guard",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "",
+      "fields": [],
+      "expected": [
+        "positionCS",
+        "uv"
+      ],
+      "ok": false,
+      "status": "UnsupportedContext"
+    },
+    {
+      "engine": "guard",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "__s2_cursor",
+      "fields": [
+        "uv",
+        "positionCS"
+      ],
+      "expected": [
+        "positionCS",
+        "uv"
+      ],
+      "ok": true,
+      "status": "Resolved"
+    },
+    {
+      "engine": "guard",
+      "flags": [],
+      "token": "",
+      "fields": [],
+      "expected": [
+        "positionCS"
+      ],
+      "ok": false,
+      "status": "UnsupportedContext"
+    },
+    {
+      "engine": "guard",
+      "flags": [],
+      "token": "__s2_cursor",
+      "fields": [
+        "positionCS"
+      ],
+      "expected": [
+        "positionCS"
+      ],
+      "ok": true,
+      "status": "Resolved"
+    },
+    {
+      "engine": "guard",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "",
+      "fields": [],
+      "expected": [
+        "positionCS",
+        "uv"
+      ],
+      "ok": false,
+      "status": "UnsupportedContext"
+    },
+    {
+      "engine": "guard",
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "token": "__s2_cursor",
+      "fields": [
+        "uv",
+        "positionCS"
+      ],
+      "expected": [
+        "positionCS",
+        "uv"
+      ],
+      "ok": true,
+      "status": "Resolved"
+    }
+  ]
+}

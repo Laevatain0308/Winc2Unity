@@ -1,0 +1,7 @@
+first ms 68.65 RSS MiB 188.2 220.0
+first ms 67.88 RSS MiB 187.3 222.3
+first ms 69.71 RSS MiB 186.8 219.1
+first ms 55.53 RSS MiB 189.7 225.0
+first ms 66.71 RSS MiB 189.4 220.0
+30 edits RSS max/end/idle 425.5 425.5 226.3
+median 67.88

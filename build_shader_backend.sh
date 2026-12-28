@@ -9,6 +9,10 @@ trap 'rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd -P)
 git -C "$source_repo" archive "$revision" src Directory.Build.props LICENSE | tar -x -C "$work"
 git -C "$work" apply "$PWD/shader-lsp/shaderlab-ls.patch"
+git -C "$work" apply "$PWD/shader-lsp/backend/program.patch"
+git -C "$work" apply "$PWD/shader-lsp/backend/reuse.patch"
+cp shader-lsp/backend/ExpansionReuse.cs "$work/src/ShaderLab.Preprocessing/"
+cp shader-lsp/backend/ProgramAnalysis.cs "$work/src/ShaderLab.LanguageServer/"
 dotnet publish "$work/src/ShaderLab.LanguageServer" -c Release --no-self-contained -o "$work/out"
 cp "$work/LICENSE" "$work/out/"
 mkdir -p .tools/ownself

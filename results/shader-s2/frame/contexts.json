@@ -1,0 +1,59 @@
+{
+  "s1": {
+    "A": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "ALive": [
+      "localValue",
+      "inherited"
+    ],
+    "B": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "BLive": [
+      "localValue",
+      "inherited"
+    ],
+    "afterEdit": [
+      "Assets/Test.shader:B:24",
+      "Assets/Test.shader:A:9"
+    ],
+    "AMoved": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "BMoved": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "conflict": {
+      "keywords": {
+        "BLUE": true,
+        "RED": true
+      },
+      "inactive": []
+    },
+    "clean": {
+      "keywords": {},
+      "inactive": []
+    },
+    "comment": {
+      "keywords": {},
+      "inactive": []
+    }
+  }
+}

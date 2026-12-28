@@ -1,0 +1,185 @@
+{
+  "s1": [
+    {
+      "caller": "A",
+      "got": [
+        [
+          "Shared.hlsl",
+          1,
+          33
+        ],
+        [
+          "Shared.hlsl",
+          3,
+          33
+        ]
+      ],
+      "expected": [
+        [
+          "Shared.hlsl",
+          1,
+          33
+        ]
+      ],
+      "fields": [
+        "baseField",
+        "fromA",
+        "fromB"
+      ],
+      "ok": false
+    },
+    {
+      "caller": "B",
+      "got": [
+        [
+          "Shared.hlsl",
+          1,
+          33
+        ],
+        [
+          "Shared.hlsl",
+          3,
+          33
+        ]
+      ],
+      "expected": [
+        [
+          "Shared.hlsl",
+          3,
+          33
+        ]
+      ],
+      "fields": [
+        "baseField",
+        "fromA",
+        "fromB"
+      ],
+      "ok": false
+    },
+    {
+      "caller": "A",
+      "got": [
+        [
+          "Shared.hlsl",
+          1,
+          33
+        ],
+        [
+          "Shared.hlsl",
+          3,
+          33
+        ]
+      ],
+      "expected": [
+        [
+          "Shared.hlsl",
+          1,
+          33
+        ]
+      ],
+      "fields": [
+        "baseField",
+        "fromA",
+        "fromB"
+      ],
+      "ok": false
+    },
+    {
+      "prefix": "",
+      "fields": [
+        "baseField",
+        "fromA",
+        "fromB"
+      ],
+      "ok": false
+    },
+    {
+      "prefix": "f",
+      "fields": [
+        "fromA",
+        "fromB"
+      ],
+      "ok": false
+    }
+  ],
+  "guard": [
+    {
+      "caller": "A",
+      "got": [
+        [
+          "Shared.hlsl",
+          1,
+          33
+        ]
+      ],
+      "expected": [
+        [
+          "Shared.hlsl",
+          1,
+          33
+        ]
+      ],
+      "fields": [
+        "fromA",
+        "baseField"
+      ],
+      "ok": true
+    },
+    {
+      "caller": "B",
+      "got": [
+        [
+          "Shared.hlsl",
+          3,
+          33
+        ]
+      ],
+      "expected": [
+        [
+          "Shared.hlsl",
+          3,
+          33
+        ]
+      ],
+      "fields": [
+        "fromB",
+        "baseField"
+      ],
+      "ok": true
+    },
+    {
+      "caller": "A",
+      "got": [
+        [
+          "Shared.hlsl",
+          1,
+          33
+        ]
+      ],
+      "expected": [
+        [
+          "Shared.hlsl",
+          1,
+          33
+        ]
+      ],
+      "fields": [
+        "fromA",
+        "baseField"
+      ],
+      "ok": true
+    },
+    {
+      "prefix": "",
+      "fields": [],
+      "ok": false
+    },
+    {
+      "prefix": "f",
+      "fields": [
+        "fromA"
+      ],
+      "ok": true
+    }
+  ]
+}

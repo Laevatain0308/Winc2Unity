@@ -38,7 +38,7 @@ impl KeywordGroup {
     pub fn selectable_keywords(&self) -> Vec<String> {
         self.keywords
             .iter()
-            .filter(|k| k.as_str() != "_")
+            .filter(|k| !k.chars().all(|c| c == '_'))
             .cloned()
             .collect()
     }
@@ -66,6 +66,8 @@ pub struct IncludeRef {
 
 #[derive(Debug, Clone)]
 pub struct ProgramBlock {
+    pub occurrence: usize,
+    pub subshader: usize,
     pub pass_name: String,
     pub start_line: u32,
     pub end_line: u32,
@@ -74,14 +76,17 @@ pub struct ProgramBlock {
     pub entry_points: Vec<EntryPoint>,
     pub keyword_groups: Vec<KeywordGroup>,
     pub includes: Vec<IncludeRef>,
+    // Count preceding includes instead of storing volatile line numbers.
+    directives: Vec<(usize, String, Option<i64>)>,
 }
 
 impl ProgramBlock {
     /// Structural comparison used to avoid full-workspace `rebuild_reverse_contexts`
     /// when a `.shader` edit only touches code/comments inside a Pass body.
     fn structural_eq(&self, other: &Self) -> bool {
-        self.pass_name == other.pass_name
-            && self.start_line == other.start_line
+        self.directives == other.directives
+            && self.pass_name == other.pass_name
+            && self.subshader == other.subshader
             && self.is_shared_include_block == other.is_shared_include_block
             && self.target == other.target
             && self.keyword_groups == other.keyword_groups
@@ -118,6 +123,8 @@ pub struct ShaderContext {
     pub entry_points: Vec<EntryPoint>,
     pub keyword_groups: Vec<KeywordGroup>,
     pub preamble_includes: Vec<PathBuf>,
+    #[serde(default)]
+    pub host_macros: BTreeMap<String, Option<i64>>,
 }
 
 impl ShaderContext {
@@ -157,9 +164,31 @@ impl ShaderContext {
         }
         // Any explicitly enabled user keyword not in declared groups is still respected.
         for kw in user_enabled {
-            states.insert(kw.clone(), true);
+            states.entry(kw.clone()).or_insert(true);
         }
         states
+    }
+
+    pub fn keyword_in_stage(&self, name: &str, stage: ShaderStageKind) -> bool {
+        let mut declared = false;
+        for group in &self.keyword_groups {
+            if !group.keywords.iter().any(|k| k == name) {
+                continue;
+            }
+            declared = true;
+            let required = match group.directive.rsplit('_').next() {
+                Some("vertex") => ShaderStageKind::Vertex,
+                Some("fragment") => ShaderStageKind::Fragment,
+                Some("geometry") => ShaderStageKind::Geometry,
+                Some("hull") => ShaderStageKind::Hull,
+                Some("domain") => ShaderStageKind::Domain,
+                _ => return true,
+            };
+            if required == stage {
+                return true;
+            }
+        }
+        !declared
     }
 
     pub fn primary_entry(&self) -> Option<&EntryPoint> {
@@ -188,11 +217,34 @@ pub struct ShaderIndex {
     pub file_entries: HashMap<PathBuf, Vec<EntryPoint>>,
     /// Any .hlsl / .cginc / .hlsli -> highest `#pragma target` declared inside it
     pub file_targets: HashMap<PathBuf, u32>,
-    /// Any .hlsl / .cginc / .hlsli -> all upstream ShaderContexts that include it (directly or transitively)
+    /// Transitive destinations owned by each ShaderLab root.
+    consumers: HashMap<PathBuf, HashSet<PathBuf>>,
+    /// Header -> all consuming programs.
     pub reverse_contexts: HashMap<PathBuf, Vec<ShaderContext>>,
 }
 
 impl ShaderIndex {
+    /// Shared ShaderLab source visible to this program, in declaration order.
+    /// Read ranges from the current index so line-only edits cannot stale them.
+    pub fn shared_ranges(&self, ctx: &ShaderContext) -> Vec<(u32, u32)> {
+        let Some(blocks) = self.shader_blocks.get(&ctx.shader_path) else {
+            return Vec::new();
+        };
+        let Some(program) = blocks
+            .iter()
+            .find(|b| !b.is_shared_include_block && b.start_line == ctx.block_start_line)
+        else {
+            return Vec::new();
+        };
+        blocks
+            .iter()
+            .filter(|b| {
+                b.is_shared_include_block && (b.subshader == 0 || b.subshader == program.subshader)
+            })
+            .map(|b| (b.start_line, b.end_line))
+            .collect()
+    }
+
     pub fn read_source(&self, path: &Path, limit: usize) -> Option<Arc<String>> {
         if let Some(text) = self.open.get(path) {
             return (text.len() <= limit).then(|| Arc::clone(text));
@@ -238,7 +290,7 @@ impl ShaderIndex {
         self.file_pragmas.remove(path);
         self.file_entries.remove(path);
         self.file_targets.remove(path);
-        self.rebuild_reverse_contexts(ws);
+        self.refresh_roots(ws, path);
         true
     }
 
@@ -262,7 +314,7 @@ impl ShaderIndex {
     pub fn update_file_canon(&mut self, ws: &UnityWorkspace, canon: &Path, text: &str) -> bool {
         let structural_changed = self.index_file_canon(ws, canon, text);
         if structural_changed {
-            self.rebuild_reverse_contexts(ws);
+            self.refresh_roots(ws, canon);
         }
         structural_changed
     }
@@ -323,6 +375,8 @@ impl ShaderIndex {
             }
             if ext == "compute" {
                 let block = ProgramBlock {
+                    occurrence: 1,
+                    subshader: 0,
                     pass_name: "Compute".to_string(),
                     start_line: 0,
                     end_line: text.lines().count().saturating_sub(1) as u32,
@@ -330,6 +384,7 @@ impl ShaderIndex {
                     target,
                     entry_points: entries,
                     keyword_groups: kws,
+                    directives: vec![],
                     includes: incs,
                 };
                 let new_blocks = vec![block];
@@ -358,19 +413,58 @@ impl ShaderIndex {
 
     pub fn rebuild_reverse_contexts(&mut self, ws: &UnityWorkspace) {
         self.reverse_contexts.clear();
-        let shader_entries: Vec<(PathBuf, Vec<ProgramBlock>)> = self
-            .shader_blocks
-            .iter()
-            .filter(|(p, _)| {
-                p.extension()
-                    .and_then(|s| s.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("shader"))
-                    .unwrap_or(false)
-            })
-            .map(|(p, b)| (p.clone(), b.clone()))
-            .collect();
+        self.consumers.clear();
+        self.attach_roots(ws, None);
+    }
 
-        for (shader_path, blocks) in shader_entries {
+    // Use the old reverse edges before detaching them. An edited include can
+    // disconnect a complete subtree, or introduce a cycle into another root.
+    fn refresh_roots(&mut self, ws: &UnityWorkspace, path: &Path) {
+        let mut roots: HashSet<_> = self
+            .reverse_contexts
+            .get(path)
+            .into_iter()
+            .flatten()
+            .map(|c| c.shader_path.clone())
+            .collect();
+        if self.shader_blocks.contains_key(path) || self.consumers.contains_key(path) {
+            roots.insert(path.to_path_buf());
+        }
+        if roots.is_empty() {
+            return;
+        }
+        let touched: HashSet<_> = roots
+            .iter()
+            .filter_map(|root| self.consumers.remove(root))
+            .flatten()
+            .collect();
+        for dest in touched {
+            if let Some(list) = self.reverse_contexts.get_mut(&dest) {
+                list.retain(|c| !roots.contains(&c.shader_path));
+                if list.is_empty() {
+                    self.reverse_contexts.remove(&dest);
+                }
+            }
+        }
+        self.attach_roots(ws, Some(&roots));
+    }
+
+    fn attach_roots(&mut self, ws: &UnityWorkspace, roots: Option<&HashSet<PathBuf>>) {
+        let mut touched = HashSet::new();
+        let paths: Vec<_> = match roots {
+            Some(set) => set.iter().cloned().collect(),
+            None => self.shader_blocks.keys().cloned().collect(),
+        };
+        for shader_path in paths {
+            if !shader_path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("shader"))
+            {
+                continue;
+            }
+            let Some(blocks) = self.shader_blocks.get(&shader_path).cloned() else {
+                continue;
+            };
             let shader_name = shader_path
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -389,13 +483,24 @@ impl ShaderIndex {
                 let mut combined_groups: Vec<KeywordGroup> = Vec::new();
                 let mut combined_entries: Vec<EntryPoint> = Vec::new();
                 let mut combined_target = block.target;
+                let mut macros = BTreeMap::new();
+                let mut events = Vec::new();
+                let mut append = |b: &ProgramBlock, offset: usize| {
+                    events.extend(
+                        b.directives
+                            .iter()
+                            .map(|(i, k, v)| (i + offset, k.clone(), *v)),
+                    );
+                };
 
                 for sb in &shared_blocks {
-                    if sb.start_line < block.start_line {
+                    if sb.subshader == 0 || sb.subshader == block.subshader {
+                        append(sb, combined_includes.len());
                         combined_includes.extend(sb.includes.clone());
                         combined_groups.extend(sb.keyword_groups.clone());
                     }
                 }
+                append(block, combined_includes.len());
                 combined_includes.extend(block.includes.clone());
                 combined_groups.extend(block.keyword_groups.clone());
                 combined_entries.extend(block.entry_points.clone());
@@ -422,18 +527,17 @@ impl ShaderIndex {
                 let mut seen_for_block: HashSet<PathBuf> = HashSet::new();
                 let mut preceding_includes: Vec<PathBuf> = Vec::new();
 
-                for inc in &combined_includes {
+                let mut events = events.into_iter().peekable();
+                for (n, inc) in combined_includes.iter().enumerate() {
+                    while let Some((_, k, v)) = events.next_if(|(i, _, _)| *i <= n) {
+                        macros.insert(k, v);
+                    }
                     let Some(canon_target) = &inc.resolved else {
                         continue;
                     };
 
                     let ctx = ShaderContext {
-                        id: format!(
-                            "{}:{}:{}",
-                            rel_shader,
-                            block.pass_name,
-                            block.start_line + 1
-                        ),
+                        id: format!("{}:{}:{}", rel_shader, block.pass_name, block.occurrence),
                         label: format!("{}:{}", shader_name, block.pass_name),
                         shader_path: shader_path.clone(),
                         pass_name: block.pass_name.clone(),
@@ -442,6 +546,7 @@ impl ShaderIndex {
                         target: combined_target,
                         entry_points: combined_entries.clone(),
                         keyword_groups: combined_groups.clone(),
+                        host_macros: macros.clone(),
                         preamble_includes: preceding_includes.clone(),
                     };
 
@@ -452,11 +557,19 @@ impl ShaderIndex {
                         preceding_includes.push(canon_target.clone());
                     }
                 }
+                touched.extend(seen_for_block.iter().cloned());
+                self.consumers
+                    .entry(shader_path.clone())
+                    .or_default()
+                    .extend(seen_for_block);
             }
         }
 
         // Deterministic sort of contexts per file
-        for list in self.reverse_contexts.values_mut() {
+        for dest in touched {
+            let Some(list) = self.reverse_contexts.get_mut(&dest) else {
+                continue;
+            };
             list.sort_by(|a, b| a.id.cmp(&b.id));
             list.dedup_by(|a, b| a.id == b.id);
         }
@@ -572,7 +685,7 @@ impl ShaderIndex {
                 let mut ctx_target = b.target;
                 let mut combined_includes: Vec<IncludeRef> = Vec::new();
                 for sb in &shared {
-                    if sb.start_line < b.start_line {
+                    if sb.subshader == 0 || sb.subshader == b.subshader {
                         kws.extend(sb.keyword_groups.clone());
                         combined_includes.extend(sb.includes.clone());
                     }
@@ -597,7 +710,7 @@ impl ShaderIndex {
                     }
                 }
                 out.push(ShaderContext {
-                    id: format!("{}:{}:{}", rel, b.pass_name, b.start_line + 1),
+                    id: format!("{}:{}:{}", rel, b.pass_name, b.occurrence),
                     label: format!("{}:{}", shader_name, b.pass_name),
                     shader_path: canon.clone(),
                     pass_name: b.pass_name.clone(),
@@ -606,16 +719,37 @@ impl ShaderIndex {
                     target: ctx_target,
                     entry_points: ctx_entries,
                     keyword_groups: kws,
+                    host_macros: BTreeMap::new(),
                     preamble_includes: Vec::new(),
                 });
             }
             return out;
         }
 
-        self.reverse_contexts
+        let mut contexts = self
+            .reverse_contexts
             .get(&canon)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // A line-only edit does not change the reverse graph. Refresh source coordinates lazily.
+        for ctx in &mut contexts {
+            if let Some(block) = self.shader_blocks.get(&ctx.shader_path).and_then(|blocks| {
+                blocks.iter().find(|b| {
+                    !b.is_shared_include_block
+                        && b.pass_name == ctx.pass_name
+                        && ctx
+                            .id
+                            .rsplit(':')
+                            .next()
+                            .and_then(|v| v.parse::<usize>().ok())
+                            == Some(b.occurrence)
+                })
+            }) {
+                ctx.block_start_line = block.start_line;
+                ctx.block_end_line = block.end_line;
+            }
+        }
+        contexts
     }
 
     pub fn includes_for_file(&self, path: &Path) -> Vec<IncludeRef> {
@@ -712,21 +846,121 @@ impl ShaderIndex {
         out
     }
 
-    /// Search for function definition `name(` in the shader file itself and all included files.
+    /// A cold pragma jump can avoid binding the program when a direct header
+    /// has a single unconditional definition. Ambiguity goes to Guarded.
+    pub fn direct_entry(
+        &self,
+        path: &Path,
+        source: &str,
+        entry: &EntryPoint,
+    ) -> Option<(PathBuf, Range)> {
+        let blocks = self.shader_blocks.get(path)?;
+        let program = blocks.iter().find(|b| {
+            !b.is_shared_include_block && b.start_line < entry.line && entry.line < b.end_line
+        })?;
+        let mut found = None;
+        let mut visited = HashSet::new();
+        let mut pending = vec![];
+        let mut host = String::new();
+        for b in blocks.iter().filter(|b| {
+            b.start_line == program.start_line
+                || b.is_shared_include_block
+                    && (b.subshader == 0 || b.subshader == program.subshader)
+        }) {
+            for line in source
+                .lines()
+                .skip(b.start_line as usize + 1)
+                .take((b.end_line - b.start_line).saturating_sub(1) as usize)
+            {
+                let code = strip_line_comment(line).trim();
+                if code.starts_with('#') && code[1..].trim_start().starts_with("if")
+                    || code.contains("/*")
+                    || code.ends_with('\\')
+                {
+                    return None;
+                }
+                host.push_str(code);
+                host.push('\n');
+            }
+            for inc in &b.includes {
+                pending.push((inc.resolved.as_ref()?, true));
+            }
+        }
+        if host.matches(&entry.name).count() != 1 {
+            return None;
+        }
+        let mut budget = 4 * 1024 * 1024;
+        while let Some((file, direct)) = pending.pop() {
+            if !visited.insert(file) {
+                continue;
+            }
+            if visited.len() > 128 {
+                return None;
+            }
+            let text = self.read_source(file, budget)?;
+            budget -= text.len();
+            if text.contains(&entry.name) {
+                if !direct || found.is_some() || text.matches(&entry.name).count() != 1 {
+                    return None;
+                }
+                let range = unconditional_entry(&text, &entry.name, &host)?;
+                found = Some((file.clone(), range));
+            }
+            if let Some(includes) = self.file_includes.get(file) {
+                for inc in includes {
+                    if let Some(child) = &inc.resolved {
+                        pending.push((child, false));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Restrict the lexical fallback to the calling program and its shared blocks.
     pub fn locate_function_definition(
         &self,
         ws: &UnityWorkspace,
         from_path: &Path,
         from_text: &str,
-        func_name: &str,
+        entry: &EntryPoint,
     ) -> Option<(PathBuf, Range)> {
+        let func_name = &entry.name;
+        let scoped;
+        let from_text = if from_path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("shader"))
+        {
+            let blocks = self.shader_blocks.get(from_path)?;
+            let program = blocks.iter().find(|b| {
+                !b.is_shared_include_block && b.start_line < entry.line && entry.line < b.end_line
+            })?;
+            let mut text = String::new();
+            for (i, line) in from_text.lines().enumerate() {
+                let i = i as u32;
+                if blocks.iter().any(|b| {
+                    b.start_line < i
+                        && i < b.end_line
+                        && (b.start_line == program.start_line
+                            || (b.is_shared_include_block
+                                && (b.subshader == 0 || b.subshader == program.subshader)))
+                }) {
+                    text.push_str(line);
+                }
+                text.push('\n');
+            }
+            scoped = text;
+            &scoped
+        } else {
+            from_text
+        };
         if let Some(r) = find_function_def_in_text(from_text, func_name) {
             let canon = fs::canonicalize(from_path).unwrap_or_else(|_| from_path.to_path_buf());
             return Some((canon, r));
         }
         let mut visited = HashSet::new();
-        let mut queue: Vec<PathBuf> = self
-            .includes_for_file(from_path)
+        let mut queue: Vec<PathBuf> = parse_hlsl_directives(ws, from_path, from_text, 0)
+            .0
             .into_iter()
             .filter_map(|i| i.resolved)
             .collect();
@@ -774,6 +1008,51 @@ fn collect_shader_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+// Only literal, unconditional host directives are safe to project. The full
+// compiler and Guarded still execute the original source, including conditions.
+fn host_directives(
+    body: &str,
+    base: u32,
+    includes: &[IncludeRef],
+) -> Vec<(usize, String, Option<i64>)> {
+    let mut result = Vec::new();
+    let mut depth = 0usize;
+    let mut comment = false;
+    for (n, line) in body.lines().enumerate() {
+        let code = crate::preprocessor::strip_comments_preserving_state(line, &mut comment);
+        let Some(rest) = code.trim_start().strip_prefix('#') else {
+            continue;
+        };
+        let mut words = rest.split_whitespace();
+        let op = words.next();
+        match op {
+            Some("if" | "ifdef" | "ifndef") => depth += 1,
+            Some("endif") => depth = depth.saturating_sub(1),
+            Some("define" | "undef") if depth == 0 => {
+                let Some(name) = words.next() else { continue };
+                if name.contains('(') {
+                    continue;
+                }
+                let value = if op == Some("undef") {
+                    None
+                } else {
+                    let Ok(v) = words.next().unwrap_or("1").parse::<i64>() else {
+                        continue;
+                    };
+                    if words.next().is_some() {
+                        continue;
+                    }
+                    Some(v)
+                };
+                let pos = includes.partition_point(|i| i.line < base + n as u32);
+                result.push((pos, name.to_string(), value));
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
 pub fn parse_shaderlab_blocks(
     ws: &UnityWorkspace,
     shader_path: &Path,
@@ -781,15 +1060,22 @@ pub fn parse_shaderlab_blocks(
 ) -> Vec<ProgramBlock> {
     let lines: Vec<&str> = text.lines().collect();
     let mut blocks = Vec::new();
+    let mut occurrences = HashMap::<String, usize>::new();
+    let mut subshader = 0;
     let mut current_pass_name = String::from("Pass");
     let mut pass_index = 0usize;
     let mut i = 0usize;
 
     while i < lines.len() {
         let trimmed = strip_line_comment(lines[i]).trim();
-        if trimmed.starts_with("Pass")
-            && (trimmed == "Pass" || trimmed.starts_with("Pass ") || trimmed.starts_with("Pass{"))
-        {
+        if trimmed.starts_with("SubShader") {
+            subshader += 1;
+        }
+        // Stencil's "Pass Replace"/"Pass Keep" is not a render pass.
+        if trimmed.strip_prefix("Pass").is_some_and(|rest| {
+            let rest = rest.trim_start();
+            rest.is_empty() || rest.starts_with('{')
+        }) {
             pass_index += 1;
             current_pass_name = format!("Pass{pass_index}");
         }
@@ -819,7 +1105,13 @@ pub fn parse_shaderlab_blocks(
             let end_line = j.min(lines.len().saturating_sub(1)) as u32;
             let (includes, keyword_groups, entry_points, target) =
                 parse_hlsl_directives(ws, shader_path, &body, start_line + 1);
+            let occurrence = occurrences.entry(current_pass_name.clone()).or_default();
+            if !is_hlsl_inc {
+                *occurrence += 1;
+            }
             blocks.push(ProgramBlock {
+                subshader,
+                occurrence: *occurrence,
                 pass_name: if is_hlsl_inc {
                     "HLSLINCLUDE".to_string()
                 } else {
@@ -831,6 +1123,7 @@ pub fn parse_shaderlab_blocks(
                 target,
                 entry_points,
                 keyword_groups,
+                directives: host_directives(&body, start_line + 1, &includes),
                 includes,
             });
             i = j + 1;
@@ -863,9 +1156,10 @@ pub fn parse_hlsl_directives(
     let mut entries = Vec::new();
     let mut target = 30u32;
 
+    let mut comment = false;
     for (rel_idx, raw_line) in text.lines().enumerate() {
         let line_no = base_line + rel_idx as u32;
-        let code = strip_line_comment(raw_line);
+        let code = crate::preprocessor::strip_comments_preserving_state(raw_line, &mut comment);
         let trimmed = code.trim();
         if !trimmed.starts_with('#') {
             continue;
@@ -915,7 +1209,7 @@ pub fn parse_hlsl_directives(
                             "domain" => ShaderStageKind::Domain,
                             _ => ShaderStageKind::Compute,
                         };
-                        let start_char = raw_line
+                        let start_char = strip_line_comment(raw_line)
                             .rfind(fn_name)
                             .map(|b| raw_line[..b].encode_utf16().count() as u32)
                             .unwrap_or(0);
@@ -941,7 +1235,8 @@ pub fn parse_hlsl_directives(
                 {
                     // Skip built-in multi_compile_fog / multi_compile_instancing / etc. unless explicit tokens exist
                     let kws: Vec<String> = tokens[1..].iter().map(|s| s.to_string()).collect();
-                    let has_underscore = kws.len() == 1 || kws.iter().any(|k| k == "_");
+                    let has_underscore =
+                        kws.len() == 1 || kws.iter().any(|k| k.chars().all(|c| c == '_'));
                     groups.push(KeywordGroup {
                         directive: dir.to_string(),
                         local: dir.contains("_local"),
@@ -972,8 +1267,9 @@ fn parse_shader_target(ver: &str) -> Option<u32> {
 /// 该关键字的变体，不作为基础 target 合并进上下文。
 fn parse_unconditional_target(text: &str) -> Option<u32> {
     let mut found = None;
+    let mut comment = false;
     for raw_line in text.lines() {
-        let code = strip_line_comment(raw_line);
+        let code = crate::preprocessor::strip_comments_preserving_state(raw_line, &mut comment);
         let trimmed = code.trim();
         let Some(after_hash) = trimmed.strip_prefix('#') else {
             continue;
@@ -1063,6 +1359,57 @@ fn extract_function_names(text: &str) -> Vec<String> {
     out
 }
 
+fn unconditional_entry(text: &str, name: &str, host: &str) -> Option<Range> {
+    let range = find_function_def_in_text(text, name)?;
+    let mut lines = text
+        .lines()
+        .map(strip_line_comment)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let guard = lines.next()?.strip_prefix("#ifndef ")?.trim();
+    if lines.next()?.strip_prefix("#define ")?.trim() != guard
+        || host.contains(guard)
+        || text.contains("/*")
+        || text.contains("\\\n")
+        || text.contains("\\\r")
+    {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, line) in text.lines().enumerate() {
+        let code = strip_line_comment(line).trim();
+        if i == range.start.line as usize {
+            let prefix = code.split_once(name)?.0.trim();
+            if depth != 1
+                || prefix.is_empty()
+                || !prefix
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || !code.ends_with(')')
+                || !text.lines().nth(i + 1)?.trim().starts_with('{')
+            {
+                return None;
+            }
+            return Some(range);
+        }
+        if let Some(d) = code.strip_prefix('#').map(str::trim_start) {
+            if d.starts_with("if") {
+                depth += 1;
+            }
+            if d.starts_with("endif") {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return None;
+                }
+            }
+            if depth == 1 && d.starts_with("el") {
+                return None;
+            }
+        }
+    }
+    None
+}
+
 /// Locate a C/HLSL function definition header matching `func_name(...)` (not a call or pragma).
 pub fn find_function_def_in_text(text: &str, func_name: &str) -> Option<Range> {
     let lines: Vec<&str> = text.lines().collect();
@@ -1113,6 +1460,111 @@ pub fn find_function_def_in_text(text: &str, func_name: &str) -> Option<Range> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_macro_order_stage_and_incremental_edges() {
+        let root = std::env::temp_dir().join(format!("winc-edge-{}", std::process::id()));
+        let assets = root.join("Assets");
+        fs::create_dir_all(&assets).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let assets = root.join("Assets");
+        let ws = UnityWorkspace {
+            root: root.clone(),
+            unity_version: None,
+            package_roots: HashMap::new(),
+            dxc_library_dir: None,
+            cg_includes_dir: None,
+        };
+        let header = assets.join("Target.hlsl");
+        let other = assets.join("Other.hlsl");
+        fs::write(&header, "").unwrap();
+        fs::write(&other, "").unwrap();
+        let shader = assets.join("Host.shader");
+        let source = r#"Shader "Sample" {
+SubShader {
+HLSLINCLUDE
+#define FIRST 2
+ENDHLSL
+Pass {
+HLSLPROGRAM
+#pragma vertex V
+#pragma multi_compile_fragment _ F
+/*
+#pragma fragment Fake
+#include "Other.hlsl"
+*/
+#define BEFORE 1
+#include "Target.hlsl"
+#undef FIRST
+#define AFTER 1
+#include "Other.hlsl"
+ENDHLSL
+}
+}
+}"#;
+        let mut index = ShaderIndex::default();
+        index.update_file_canon(&ws, &shader, source);
+        let ctx = index.contexts_for_file(&ws, &header).pop().unwrap();
+        assert_eq!(ctx.entry_points.len(), 1);
+        assert!(ctx.keyword_in_stage("F", ShaderStageKind::Fragment));
+        assert!(!ctx.keyword_in_stage("F", ShaderStageKind::Vertex));
+        assert_eq!(ctx.host_macros["FIRST"], Some(2));
+        assert_eq!(ctx.host_macros["BEFORE"], Some(1));
+        assert!(!ctx.host_macros.contains_key("AFTER"));
+        assert_eq!(
+            index.contexts_for_file(&ws, &other)[0].host_macros["FIRST"],
+            None
+        );
+        assert!(index.update_file_canon(&ws, &shader, &source.replace("BEFORE 1", "BEFORE 0")));
+        assert_eq!(
+            index.contexts_for_file(&ws, &header)[0].host_macros["BEFORE"],
+            Some(0)
+        );
+        index.update_file_canon(&ws, &shader, &source.replace("Target.hlsl", "Other.hlsl"));
+        assert!(index.contexts_for_file(&ws, &header).is_empty());
+        assert_eq!(index.contexts_for_file(&ws, &other).len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cold_entry_requires_unconditional_definition() {
+        let source = "#ifndef GUARD\n#define GUARD\nfloat Vert(float v)\n{ return v; }\n#endif";
+        assert_eq!(
+            unconditional_entry(source, "Vert", "").unwrap().start.line,
+            2
+        );
+        assert!(unconditional_entry(source, "Vert", "#define GUARD").is_none());
+        let variant = source.replace("float Vert", "#if USE_A\nfloat Vert");
+        assert!(unconditional_entry(&variant, "Vert", "").is_none());
+        assert!(
+            unconditional_entry(&source.replace("float Vert", "// float Vert"), "Vert", "")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn entry_fallback_excludes_other_passes() {
+        let ws = UnityWorkspace {
+            root: PathBuf::from("/tmp"),
+            unity_version: None,
+            package_roots: HashMap::new(),
+            dxc_library_dir: None,
+            cg_includes_dir: None,
+        };
+        let path = PathBuf::from("/tmp/Fallback.shader");
+        let src = "HLSLPROGRAM\nfloat Vert() { return 1; }\nENDHLSL\nHLSLPROGRAM\n#pragma vertex Vert\nfloat Vert() { return 2; }\nENDHLSL";
+        let mut index = ShaderIndex::default();
+        index.update_file_canon(&ws, &path, src);
+        let ep = &index.shader_blocks[&path][1].entry_points[0];
+        let target = index
+            .locate_function_definition(&ws, &path, src, ep)
+            .unwrap();
+        assert_eq!(target.1.start.line, 5);
+        let incomplete = src.replace("float Vert() { return 2; }", "");
+        assert!(index
+            .locate_function_definition(&ws, &path, &incomplete, ep)
+            .is_none());
+    }
 
     #[test]
     fn parses_pragma_groups_and_entries() {

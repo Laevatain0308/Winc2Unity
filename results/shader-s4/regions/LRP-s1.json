@@ -1,0 +1,745 @@
+{
+  "project": "LRP",
+  "engine": "s1",
+  "targets": {
+    "uv": [
+      "DepthOnlyPass.hlsl",
+      26,
+      15
+    ],
+    "fixed": [
+      "DepthOnlyPass.hlsl",
+      31,
+      11
+    ],
+    "viewDirTS": [
+      "DepthOnlyPass.hlsl",
+      29,
+      10
+    ]
+  },
+  "entry_target": [
+    "DepthOnlyPass.hlsl",
+    36,
+    9
+  ],
+  "hashes": [
+    "19c18b74f10267ff17a9c5a31021e4ac33781325388576cfdafb16a26cd84b53",
+    "ce1eb3706142e8f88e085d4739f0cad9f3afdfa51682daed1133be46211ac8e5"
+  ],
+  "host": null,
+  "contextCount": 1,
+  "context": {
+    "entryPoints": [
+      "DepthOnlyVertex",
+      "DepthOnlyFragment"
+    ],
+    "id": "Assets/Scripts/Rendering/Shader/Lit/Lit.shader:DepthOnly:1",
+    "keywordCount": 5,
+    "keywords": [
+      "DOTS_INSTANCING_ON",
+      "LOD_FADE_CROSSFADE",
+      "_ALPHATEST_ON",
+      "_PARALLAXMAP",
+      "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A"
+    ],
+    "label": "Lit.shader:DepthOnly",
+    "passName": "DepthOnly",
+    "target": 20
+  },
+  "entry_hits": [
+    [
+      "DepthOnlyPass.hlsl",
+      36,
+      9
+    ]
+  ],
+  "startToEntryMs": 87.80749999999982,
+  "rssKiB": [
+    [
+      19440,
+      59344
+    ],
+    [
+      33984,
+      141424
+    ],
+    [
+      33984,
+      144960
+    ],
+    [
+      34096,
+      146048
+    ],
+    [
+      34096,
+      152608
+    ],
+    [
+      34544,
+      153280
+    ]
+  ],
+  "states": [
+    {
+      "flags": [],
+      "fields": [
+        "positionCS"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "fields": [
+        "positionCS",
+        "uv"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              26,
+              15
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              26,
+              15
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_ALPHATEST_ON",
+        "_PARALLAXMAP"
+      ],
+      "fields": [
+        "positionCS",
+        "uv",
+        "viewDirTS"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              26,
+              15
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              26,
+              15
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              29,
+              10
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              29,
+              10
+            ]
+          ],
+          "ok": true,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_PARALLAXMAP"
+      ],
+      "fields": [
+        "positionCS"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [],
+      "fields": [
+        "positionCS"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        }
+      }
+    }
+  ],
+  "hot": [
+    {
+      "wall": 0.523333,
+      "ok": true
+    },
+    {
+      "wall": 0.552917,
+      "ok": true
+    },
+    {
+      "wall": 0.533667,
+      "ok": true
+    },
+    {
+      "wall": 0.502209,
+      "ok": true
+    },
+    {
+      "wall": 0.509958,
+      "ok": true
+    },
+    {
+      "wall": 0.513,
+      "ok": true
+    },
+    {
+      "wall": 0.494292,
+      "ok": true
+    },
+    {
+      "wall": 0.507375,
+      "ok": true
+    },
+    {
+      "wall": 0.516959,
+      "ok": true
+    },
+    {
+      "wall": 0.500708,
+      "ok": true
+    },
+    {
+      "wall": 0.51525,
+      "ok": true
+    },
+    {
+      "wall": 0.532084,
+      "ok": true
+    },
+    {
+      "wall": 0.511708,
+      "ok": true
+    },
+    {
+      "wall": 0.567333,
+      "ok": true
+    },
+    {
+      "wall": 0.52425,
+      "ok": true
+    },
+    {
+      "wall": 0.551583,
+      "ok": true
+    },
+    {
+      "wall": 0.510792,
+      "ok": true
+    },
+    {
+      "wall": 0.509833,
+      "ok": true
+    },
+    {
+      "wall": 0.485084,
+      "ok": true
+    },
+    {
+      "wall": 0.518208,
+      "ok": true
+    },
+    {
+      "wall": 0.537917,
+      "ok": true
+    },
+    {
+      "wall": 0.4955,
+      "ok": true
+    },
+    {
+      "wall": 0.529834,
+      "ok": true
+    },
+    {
+      "wall": 0.527791,
+      "ok": true
+    },
+    {
+      "wall": 0.519042,
+      "ok": true
+    },
+    {
+      "wall": 0.516083,
+      "ok": true
+    },
+    {
+      "wall": 0.5055,
+      "ok": true
+    },
+    {
+      "wall": 0.511084,
+      "ok": true
+    },
+    {
+      "wall": 0.506625,
+      "ok": true
+    },
+    {
+      "wall": 0.512458,
+      "ok": true
+    }
+  ],
+  "switch": [
+    {
+      "wall": 1.247708,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.080208,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.09,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.253083,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 11.285834,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.132,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.13075,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.181708,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.04775,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.145417,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.153625,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.042792,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.126333,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.093833,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.09925,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.120958,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.078166,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.071458,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.087375,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.427,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.062291,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.110542,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.050625,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.17025,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 0.990292,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.165125,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.111917,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.208708,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.000833,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 1.190375,
+      "ok": true,
+      "variant_ok": true
+    }
+  ],
+  "edit": [
+    {
+      "wall": 1.480125,
+      "ok": true
+    },
+    {
+      "wall": 1.368541,
+      "ok": true
+    },
+    {
+      "wall": 1.3105,
+      "ok": true
+    },
+    {
+      "wall": 4.094833,
+      "ok": true
+    },
+    {
+      "wall": 1.344291,
+      "ok": true
+    },
+    {
+      "wall": 1.303958,
+      "ok": true
+    },
+    {
+      "wall": 1.308833,
+      "ok": true
+    },
+    {
+      "wall": 1.334541,
+      "ok": true
+    },
+    {
+      "wall": 1.286875,
+      "ok": true
+    },
+    {
+      "wall": 1.278167,
+      "ok": true
+    },
+    {
+      "wall": 1.300375,
+      "ok": true
+    },
+    {
+      "wall": 8.843959,
+      "ok": true
+    },
+    {
+      "wall": 1.485125,
+      "ok": true
+    },
+    {
+      "wall": 1.452833,
+      "ok": true
+    },
+    {
+      "wall": 3.662667,
+      "ok": true
+    },
+    {
+      "wall": 1.479041,
+      "ok": true
+    },
+    {
+      "wall": 1.447334,
+      "ok": true
+    },
+    {
+      "wall": 3.7685,
+      "ok": true
+    },
+    {
+      "wall": 1.556083,
+      "ok": true
+    },
+    {
+      "wall": 1.39975,
+      "ok": true
+    },
+    {
+      "wall": 3.629708,
+      "ok": true
+    },
+    {
+      "wall": 1.304416,
+      "ok": true
+    },
+    {
+      "wall": 1.283333,
+      "ok": true
+    },
+    {
+      "wall": 1.269292,
+      "ok": true
+    },
+    {
+      "wall": 1.240208,
+      "ok": true
+    },
+    {
+      "wall": 1.265375,
+      "ok": true
+    },
+    {
+      "wall": 1.297166,
+      "ok": true
+    },
+    {
+      "wall": 1.38025,
+      "ok": true
+    },
+    {
+      "wall": 1.225083,
+      "ok": true
+    },
+    {
+      "wall": 1.256209,
+      "ok": true
+    }
+  ],
+  "typing_": {
+    "fields": [
+      "positionCS",
+      "uv"
+    ],
+    "completion": null,
+    "status": null,
+    "uv": true
+  },
+  "typing_u": {
+    "fields": [
+      "uv"
+    ],
+    "completion": null,
+    "status": null,
+    "uv": true
+  }
+}

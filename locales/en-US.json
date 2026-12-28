@@ -1,6 +1,8 @@
 {
   "plugin.name": "Unity (Winc2Unity)",
   "plugin.description": "Unity C# and ShaderLab / Unity HLSL language servers (Winc2Unity), plus ShaderLab / ComputeShader / Unity HLSL syntax highlighting.",
+  "shader.context": "Context {label}",
+  "shader.variants": "Variants {label}",
   "require.lsp": "Install or symlink winc-unity-csharp-lsp into PATH (for example /opt/homebrew/bin/winc-unity-csharp-lsp).",
   "require.shaderLsp": "Build shader-lsp and install or symlink winc-unity-shader-lsp into PATH (for example /opt/homebrew/bin/winc-unity-shader-lsp)."
 }

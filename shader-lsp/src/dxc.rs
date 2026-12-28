@@ -1,4 +1,4 @@
-use crate::protocol::{canonicalize_uri, Diagnostic, Range};
+use crate::protocol::{Diagnostic, Range};
 use crate::shaderlab::{ShaderContext, ShaderStageKind};
 use crate::workspace::{normalize_path, UnityWorkspace};
 use regex::Regex;
@@ -21,6 +21,7 @@ pub struct DxcJob {
     pub version: i64,
     pub ticket: u64,
     pub context: Option<ShaderContext>,
+    pub shared_ranges: Vec<(u32, u32)>,
     pub defines: BTreeMap<String, String>,
     pub open_buffers: Arc<HashMap<PathBuf, Arc<String>>>,
     pub debounce_ms: u64,
@@ -49,11 +50,15 @@ impl DxcIncludeCache {
     }
 
     fn read_file(&mut self, canon: &Path) -> Option<Arc<String>> {
+        // Keep long-running editor sessions bounded across many projects.
         if Self::is_immutable_path(canon) {
             if let Some(hit) = self.package_files.get(canon) {
                 return Some(Arc::clone(hit));
             }
             let content = Arc::new(fs::read_to_string(canon).ok()?);
+            if self.package_files.len() >= 512 {
+                self.package_files.clear();
+            }
             self.package_files
                 .insert(canon.to_path_buf(), Arc::clone(&content));
             return Some(content);
@@ -68,6 +73,9 @@ impl DxcIncludeCache {
             }
         }
         let content = Arc::new(fs::read_to_string(canon).ok()?);
+        if self.project_files.len() >= 256 {
+            self.project_files.clear();
+        }
         self.project_files
             .insert(canon.to_path_buf(), (len, mtime, Arc::clone(&content)));
         Some(content)
@@ -281,109 +289,131 @@ impl UnityDxc {
             .unwrap_or("")
             .to_ascii_lowercase();
 
-        let (source, entry_point, profile) = if ext == "shader" {
-            let Some((hlsl_src, entry, stage)) =
-                extract_shaderlab_block_for_dxc(job.text.as_str(), job.context.as_ref())
-            else {
-                return Vec::new();
-            };
-            (hlsl_src, entry, stage_to_profile(stage))
-        } else {
-            let Some(ctx) = &job.context else {
-                // Standalone HLSL without an upstream Pass context: skip unless it defines a known entry
-                return Vec::new();
-            };
-            let Some(ep) = ctx.primary_entry() else {
-                return Vec::new();
-            };
-            let fname = job
-                .path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("shader.hlsl");
-            let mut src = String::with_capacity(job.text.len() + 128);
-            for pre in &ctx.preamble_includes {
-                src.push_str(&format!("#include \"{}\"\n", pre.display()));
-            }
-            if !src.is_empty() {
-                src.push_str(&format!("#line 1 \"{fname}\"\n"));
-            }
-            src.push_str(&rewrite_include_with_pragmas(job.text.as_str()));
-            (src, ep.name.clone(), stage_to_profile(ep.stage))
+        let Some(ctx) = &job.context else {
+            return vec![];
         };
-
+        // A header is a diagnostic destination, not a translation unit.
+        // Use the same host, include order and unsaved buffers as semantic queries.
+        let root = &ctx.shader_path;
+        let source = if root
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("shader"))
+        {
+            let Some(host) = job
+                .open_buffers
+                .get(root)
+                .cloned()
+                .or_else(|| cache.read_file(root))
+            else {
+                return vec![];
+            };
+            let Some((source, _, _)) =
+                extract_shaderlab_block_for_dxc(&host, Some(ctx), &job.shared_ranges)
+            else {
+                return vec![];
+            };
+            source
+        } else {
+            rewrite_include_with_pragmas(&job.text).into_owned()
+        };
         let Ok(blob) = self.library.create_blob_with_encoding_from_str(&source) else {
             return Vec::new();
         };
 
-        let file_name = job
-            .path
+        let file_name = root
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("shader.hlsl");
+        let mut out = Vec::new();
+        for ep in &ctx.entry_points {
+            let mut defines_vec: Vec<(&str, Option<&str>)> = job
+                .defines
+                .iter()
+                .filter(|(k, _)| {
+                    !k.starts_with("SHADER_STAGE_") && ctx.keyword_in_stage(k, ep.stage)
+                })
+                .map(|(k, v)| (k.as_str(), Some(v.as_str())))
+                .collect();
+            defines_vec.push((crate::stage_to_macro(ep.stage), Some("1")));
+            let mut include_handler = MemoryIncludeHandler {
+                ws,
+                root_file: root,
+                open_buffers: &job.open_buffers,
+                cache,
+                dir_stack: vec![root
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| ws.root.clone())],
+                visited_pragma_once: HashSet::new(),
+                macros: (ext == "hlsl").then(|| job.defines.keys().cloned().collect()),
+            };
 
-        let defines_vec: Vec<(&str, Option<&str>)> = job
-            .defines
-            .iter()
-            .map(|(k, v)| (k.as_str(), Some(v.as_str())))
-            .collect();
+            record_macros(&mut include_handler.macros, &source);
+            let args = ["-HV 2018", "-Wno-ignored-attributes"];
+            let compiled = self.compiler.compile(
+                &blob,
+                file_name,
+                &ep.name,
+                stage_to_profile(ep.stage),
+                &args,
+                Some(&mut include_handler),
+                &defines_vec,
+            );
+            if compiled.is_ok() {
+                if let Some(mut names) = include_handler.macros {
+                    // Retain only names that occur in the open document, once each.
+                    let used = job
+                        .text
+                        .split(non_ident)
+                        .filter_map(|word| names.take(word))
+                        .collect();
+                    let _ = job.macros.set(used);
+                }
+            }
+            let err_text = match compiled {
+                Ok(res) | Err((res, _)) => res
+                    .get_error_buffer()
+                    .ok()
+                    .and_then(|eb| self.library.get_blob_as_string(&eb.into()).ok())
+                    .unwrap_or_default(),
+            };
 
-        let mut include_handler = MemoryIncludeHandler {
-            ws,
-            root_file: &job.path,
-            open_buffers: &job.open_buffers,
-            cache,
-            dir_stack: vec![job
-                .path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| ws.root.clone())],
-            visited_pragma_once: HashSet::new(),
-            macros: (ext == "hlsl").then(|| job.defines.keys().cloned().collect()),
-        };
-
-        record_macros(&mut include_handler.macros, &source);
-        let args = ["-HV 2018", "-Wno-ignored-attributes"];
-        let compiled = self.compiler.compile(
-            &blob,
-            file_name,
-            &entry_point,
-            profile,
-            &args,
-            Some(&mut include_handler),
-            &defines_vec,
-        );
-        if compiled.is_ok() {
-            if let Some(mut names) = include_handler.macros {
-                // Retain only names that occur in the open document, once each.
-                let used = job
-                    .text
-                    .split(non_ident)
-                    .filter_map(|word| names.take(word))
-                    .collect();
-                let _ = job.macros.set(used);
+            // DXC has no source location for a missing entry. Anchor it
+            // only to the matching pragma in this document, never to a
+            // similarly numbered line in a consumer or included file.
+            if err_text
+                .lines()
+                .any(|l| l.trim_end_matches('\0').trim() == "error: missing entry point definition")
+                && job.text.lines().nth(ep.line as usize).is_some_and(|line| {
+                    let mut words = line.trim_start().trim_start_matches('#').split_whitespace();
+                    words.next() == Some("pragma")
+                        && words.nth(1) == Some(ep.name.as_str())
+                        && line.encode_utf16().take(ep.start_char as usize).count()
+                            == ep.start_char as usize
+                })
+            {
+                out.push(Diagnostic {
+                    range: Range::new(ep.line, ep.start_char, ep.line, ep.end_char),
+                    severity: Some(1),
+                    source: Some("unity-dxc".into()),
+                    message: format!("missing entry point definition: {}", ep.name),
+                });
+            }
+            for diagnostic in self.parse_diagnostics(&err_text, job, root) {
+                if !out.contains(&diagnostic) {
+                    out.push(diagnostic);
+                }
             }
         }
-        let err_text = match compiled {
-            Ok(res) | Err((res, _)) => res
-                .get_error_buffer()
-                .ok()
-                .and_then(|eb| self.library.get_blob_as_string(&eb.into()).ok())
-                .unwrap_or_default(),
-        };
-
-        self.parse_diagnostics(&err_text, &job.path)
+        out
     }
 
-    fn parse_diagnostics(&self, raw: &str, target_path: &Path) -> Vec<Diagnostic> {
+    fn parse_diagnostics(&self, raw: &str, job: &DxcJob, root: &Path) -> Vec<Diagnostic> {
         if raw.trim().is_empty() {
             return Vec::new();
         }
-        let target_name = target_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        let target_canon = canonicalize_uri(&format!("file://{}", target_path.display()));
+        let target_path = &job.path;
+        let lines: Vec<_> = job.text.lines().collect();
         let mut out = Vec::new();
 
         for cap in self.diag_re.captures_iter(raw) {
@@ -410,14 +440,18 @@ impl UnityDxc {
                 continue;
             }
 
-            // Filter diagnostics to this file (DXC reports either bare filename or full/relative path)
-            let is_this_file = file_str == target_name
-                || file_str.ends_with(&format!("/{target_name}"))
-                || canonicalize_uri(&format!("file://{file_str}")) == target_canon;
-            if !is_this_file {
+            // Included sources carry their absolute identity. A same-named
+            // sibling must never publish diagnostics to this buffer.
+            if Path::new(file_str) != target_path
+                && !(target_path == root && root.file_name().is_some_and(|name| name == file_str))
+            {
                 continue;
             }
-
+            let col = lines
+                .get(line as usize)
+                .and_then(|l| l.get(..col as usize))
+                .map(|prefix| prefix.encode_utf16().count() as u32)
+                .unwrap_or(col);
             let severity = match level {
                 "error" => 1,
                 "warning" => 2,
@@ -445,33 +479,37 @@ fn stage_to_profile(stage: ShaderStageKind) -> &'static str {
     }
 }
 
-/// Extract the selected Pass's HLSLPROGRAM body from a `.shader` file, prepending blank lines
-/// (or `#line`) so DXC line numbers match the original `.shader` file 1:1.
+/// Compose shared blocks and the active program with original ShaderLab line numbers.
 fn extract_shaderlab_block_for_dxc(
     text: &str,
     ctx: Option<&ShaderContext>,
+    shared_ranges: &[(u32, u32)],
 ) -> Option<(String, String, ShaderStageKind)> {
     let ctx = ctx?;
     let ep = ctx.primary_entry()?;
     let lines: Vec<&str> = text.lines().collect();
-    let start = (ctx.block_start_line as usize).saturating_add(1);
-    let end = (ctx.block_end_line as usize).min(lines.len());
-    if start >= end {
-        return None;
-    }
+    // Unity prepends HLSLINCLUDE/CGINCLUDE to each applicable program.
+    // Reset the logical line at every boundary, including after a late shared block.
     let mut out = String::new();
-    for _ in 0..start {
-        out.push('\n');
-    }
-    for line in &lines[start..end] {
-        // Strip Unity-specific `#pragma` lines that DXC doesn't understand as warnings, keeping line numbers
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("#pragma ") {
-            out.push('\n');
-        } else {
-            out.push_str(&rewrite_include_with_pragmas(line));
+    for &(begin, end) in shared_ranges
+        .iter()
+        .chain(std::iter::once(&(ctx.block_start_line, ctx.block_end_line)))
+    {
+        let start = begin as usize + 1;
+        let body = lines.get(start..end as usize)?;
+        if body.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("#line {}\n", start + 1));
+        for line in body {
+            if !line.trim_start().starts_with("#pragma ") {
+                out.push_str(&rewrite_include_with_pragmas(line));
+            }
             out.push('\n');
         }
+    }
+    if out.is_empty() {
+        return None;
     }
     Some((out, ep.name.clone(), ep.stage))
 }
@@ -571,6 +609,9 @@ fn record_macros(slot: &mut Option<HashSet<String>>, source: &str) {
 
 impl MemoryIncludeHandler<'_> {
     fn resolve_cached(&mut self, norm: &str) -> Option<PathBuf> {
+        if self.cache.resolve_cache.len() >= 8192 {
+            self.cache.resolve_cache.clear();
+        }
         // 1. Absolute path (e.g. preamble includes)
         let as_path = Path::new(norm);
         if as_path.is_absolute() {
@@ -646,7 +687,15 @@ impl hassle_rs::wrapper::DxcIncludeHandler for MemoryIncludeHandler<'_> {
             }
         }
         record_macros(&mut self.macros, &content_arc);
-        Some(rewrite_include_with_pragmas(&content_arc).into_owned())
+        let content = rewrite_include_with_pragmas(&content_arc);
+        let filename = canon
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace('"', "\\\"");
+        Some(format!(
+            "#line 1 \"{filename}\"\n{}",
+            content.trim_start_matches('\u{feff}')
+        ))
     }
 }
 
@@ -708,5 +757,68 @@ fn macro_evidence_is_conservative() {
         let mut names = Some(HashSet::new());
         record_macros(&mut names, source);
         assert!(names.is_none());
+    }
+}
+
+#[test]
+fn shaderlab_dxc_preserves_shared_order_scope_and_coordinates() {
+    use crate::shaderlab::ShaderIndex;
+    let ws = UnityWorkspace {
+        root: PathBuf::from("/tmp"),
+        unity_version: None,
+        package_roots: HashMap::new(),
+        dxc_library_dir: None,
+        cg_includes_dir: None,
+    };
+    let path = Path::new("/tmp/Shared.shader");
+    let src = r#"Shader "Test" {
+CGINCLUDE
+#define GLOBAL 1
+ENDCG
+SubShader {
+HLSLINCLUDE
+float sharedA;
+ENDHLSL
+Pass {
+Name "Forward"
+Stencil {
+Pass Replace
+}
+HLSLPROGRAM
+#pragma vertex Vert
+float Vert() { return sharedA; }
+ENDHLSL
+}
+}
+SubShader {
+Pass {
+CGPROGRAM
+#pragma vertex Other
+float Other() { return sharedB; }
+ENDCG
+}
+CGINCLUDE
+float sharedB;
+ENDCG
+}
+}"#;
+    let mut index = ShaderIndex::default();
+    for text in [src.to_string(), format!("\n{src}")] {
+        index.update_file_canon(&ws, path, &text);
+        let contexts = index.contexts_for_file(&ws, path);
+        assert_eq!(contexts.len(), 2);
+        assert_eq!(contexts[0].pass_name, "Forward");
+        for (ctx, own, other) in [
+            (&contexts[0], "sharedA", "sharedB"),
+            (&contexts[1], "sharedB", "sharedA"),
+        ] {
+            let ranges = index.shared_ranges(ctx);
+            let (source, entry, _) =
+                extract_shaderlab_block_for_dxc(&text, Some(ctx), &ranges).unwrap();
+            let line = |needle: &str| text.lines().position(|l| l.contains(needle)).unwrap() + 1;
+            let decl = format!("float {own};");
+            assert_eq!(source,format!("#line {}\n#define GLOBAL 1\n#line {}\n{decl}\n#line {}\n\nfloat {entry}() {{ return {own}; }}\n",line("#define GLOBAL"),line(&decl),line(&format!("#pragma vertex {entry}"))));
+            assert!(!source.contains(other));
+        }
     }
 }

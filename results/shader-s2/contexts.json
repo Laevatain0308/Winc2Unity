@@ -1,0 +1,352 @@
+{
+  "s1": {
+    "A": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "ALive": [
+      "localValue",
+      "inherited"
+    ],
+    "B": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "BLive": [
+      "localValue",
+      "inherited"
+    ],
+    "afterEdit": [
+      "Assets/Test.shader:B:24",
+      "Assets/Test.shader:A:9"
+    ],
+    "AMoved": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "BMoved": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "conflict": {
+      "keywords": {
+        "BLUE": true,
+        "RED": true
+      },
+      "inactive": []
+    },
+    "clean": {
+      "keywords": {},
+      "inactive": []
+    },
+    "comment": {
+      "keywords": {},
+      "inactive": []
+    }
+  },
+  "guard": {
+    "AInfo": {
+      "status": "Accepted",
+      "query": "declarations",
+      "hits": [
+        {
+          "uri": "file:///ROOT/Assets/A.hlsl",
+          "line": 0,
+          "col": 7
+        }
+      ],
+      "problem": null,
+      "Limitations": [],
+      "pp": [],
+      "symbols": 3,
+      "names": [
+        "Vert",
+        "localValue",
+        "inherited"
+      ],
+      "fields": null,
+      "completion": null
+    },
+    "A": [
+      [
+        "A.hlsl",
+        0,
+        7
+      ]
+    ],
+    "BInfo": {
+      "status": "Accepted",
+      "query": "declarations",
+      "hits": [
+        {
+          "uri": "file:///ROOT/Assets/B.hlsl",
+          "line": 0,
+          "col": 7
+        }
+      ],
+      "problem": null,
+      "Limitations": [],
+      "pp": [],
+      "symbols": 3,
+      "names": [
+        "Vert",
+        "isolated",
+        "inherited"
+      ],
+      "fields": null,
+      "completion": null
+    },
+    "B": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "AMovedInfo": {
+      "status": "Accepted",
+      "query": "declarations",
+      "hits": [
+        {
+          "uri": "file:///ROOT/Assets/A.hlsl",
+          "line": 0,
+          "col": 7
+        }
+      ],
+      "problem": null,
+      "Limitations": [],
+      "pp": [],
+      "symbols": 3,
+      "names": [
+        "Vert",
+        "localValue",
+        "inherited"
+      ],
+      "fields": null,
+      "completion": null
+    },
+    "AMoved": [
+      [
+        "A.hlsl",
+        0,
+        7
+      ]
+    ],
+    "BMovedInfo": {
+      "status": "Accepted",
+      "query": "declarations",
+      "hits": [
+        {
+          "uri": "file:///ROOT/Assets/B.hlsl",
+          "line": 0,
+          "col": 7
+        }
+      ],
+      "problem": null,
+      "Limitations": [],
+      "pp": [],
+      "symbols": 3,
+      "names": [
+        "Vert",
+        "isolated",
+        "inherited"
+      ],
+      "fields": null,
+      "completion": null
+    },
+    "BMoved": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "conflict": {
+      "status": "Unsupported",
+      "query": "declarations",
+      "hits": [],
+      "problem": null,
+      "Limitations": [
+        "Conflicting selected editor keywords."
+      ],
+      "pp": [
+        "Conflicting selected editor keywords."
+      ],
+      "symbols": 0,
+      "names": [],
+      "fields": null,
+      "completion": null
+    },
+    "clean": {
+      "status": "Accepted",
+      "query": "declarations",
+      "hits": [],
+      "problem": null,
+      "Limitations": [],
+      "pp": [],
+      "symbols": 1,
+      "names": [
+        "live"
+      ],
+      "fields": null,
+      "completion": null
+    },
+    "comment": {
+      "status": "Accepted",
+      "query": "declarations",
+      "hits": [],
+      "problem": null,
+      "Limitations": [],
+      "pp": [],
+      "symbols": 1,
+      "names": [
+        "live"
+      ],
+      "fields": null,
+      "completion": null
+    }
+  },
+  "compose": {
+    "AInfo": {
+      "hits": [
+        {
+          "Name": "Vert",
+          "uri": "file:///ROOT/Assets/A.hlsl",
+          "line": 0,
+          "col": 7
+        }
+      ],
+      "fields": [],
+      "names": [
+        "Vert",
+        "v",
+        "localValue",
+        "inherited"
+      ],
+      "symbols": 4,
+      "plans": 2
+    },
+    "A": [
+      [
+        "A.hlsl",
+        0,
+        7
+      ]
+    ],
+    "BInfo": {
+      "hits": [
+        {
+          "Name": "Vert",
+          "uri": "file:///ROOT/Assets/B.hlsl",
+          "line": 0,
+          "col": 7
+        }
+      ],
+      "fields": [],
+      "names": [
+        "Vert",
+        "v",
+        "isolated",
+        "inherited"
+      ],
+      "symbols": 4,
+      "plans": 2
+    },
+    "B": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "AMovedInfo": {
+      "hits": [
+        {
+          "Name": "Vert",
+          "uri": "file:///ROOT/Assets/A.hlsl",
+          "line": 0,
+          "col": 7
+        }
+      ],
+      "fields": [],
+      "names": [
+        "Vert",
+        "v",
+        "localValue",
+        "inherited"
+      ],
+      "symbols": 4,
+      "plans": 2
+    },
+    "AMoved": [
+      [
+        "A.hlsl",
+        0,
+        7
+      ]
+    ],
+    "BMovedInfo": {
+      "hits": [
+        {
+          "Name": "Vert",
+          "uri": "file:///ROOT/Assets/B.hlsl",
+          "line": 0,
+          "col": 7
+        }
+      ],
+      "fields": [],
+      "names": [
+        "Vert",
+        "v",
+        "isolated",
+        "inherited"
+      ],
+      "symbols": 4,
+      "plans": 2
+    },
+    "BMoved": [
+      [
+        "B.hlsl",
+        0,
+        7
+      ]
+    ],
+    "conflict": {
+      "error": "preprocess",
+      "count": 0,
+      "Limitations": [
+        "Conflicting selected editor keywords."
+      ],
+      "suspects": []
+    },
+    "clean": {
+      "hits": [],
+      "fields": [],
+      "names": [
+        "live"
+      ],
+      "symbols": 1,
+      "plans": 1
+    },
+    "comment": {
+      "error": "preprocess",
+      "count": 0,
+      "Limitations": [
+        "Invalid conditional macro name."
+      ],
+      "suspects": []
+    }
+  }
+}

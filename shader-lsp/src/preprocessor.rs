@@ -124,6 +124,20 @@ struct Frame {
 /// 2. `inactive_regions`: merged line ranges for Winc `textDocument/inactiveRegions`.
 /// 3. `active_lines`: per-line activity mask (0-based).
 pub fn project_source(text: &str, base_env: &MacroEnv, is_shaderlab: bool) -> ProjectionResult {
+    project_programs(text, base_env, is_shaderlab, |_| None)
+}
+
+pub fn project_programs(
+    text: &str,
+    base_env: &MacroEnv,
+    is_shaderlab: bool,
+    mut program: impl FnMut(u32) -> Option<MacroEnv>,
+) -> ProjectionResult {
+    let mut shared = MacroEnv::default();
+    let mut global = MacroEnv::default();
+    let mut in_shared = false;
+    let mut subshader = false;
+    let mut local_names = HashSet::<String>::new();
     let raw_lines: Vec<&str> = text.split('\n').collect();
     let total = raw_lines.len();
 
@@ -141,12 +155,37 @@ pub fn project_source(text: &str, base_env: &MacroEnv, is_shaderlab: bool) -> Pr
         let trimmed = code.trim();
 
         if is_shaderlab {
-            if matches!(trimmed, "HLSLPROGRAM" | "CGPROGRAM" | "HLSLINCLUDE" | "CGINCLUDE") {
+            if !in_hlsl_block && trimmed.starts_with("SubShader") {
+                subshader = true;
+                shared = global.clone();
+            }
+            if matches!(
+                trimmed,
+                "HLSLPROGRAM" | "CGPROGRAM" | "HLSLINCLUDE" | "CGINCLUDE"
+            ) {
+                in_shared = trimmed.ends_with("INCLUDE");
+                env = program(i as u32).unwrap_or_else(|| base_env.clone());
+                for key in &local_names {
+                    if !env.defined.contains_key(key) {
+                        env.undefined.insert(key.clone());
+                    }
+                }
+                for (key, value) in &shared.defined {
+                    env.undefined.remove(key);
+                    env.defined.insert(key.clone(), *value);
+                }
+                for key in &shared.undefined {
+                    env.defined.remove(key);
+                    env.undefined.insert(key.clone());
+                }
                 in_hlsl_block = true;
                 stack.clear();
                 continue;
             }
             if matches!(trimmed, "ENDHLSL" | "ENDCG") {
+                if in_shared && !subshader {
+                    global = shared.clone();
+                }
                 in_hlsl_block = false;
                 stack.clear();
                 continue;
@@ -245,6 +284,12 @@ pub fn project_source(text: &str, base_env: &MacroEnv, is_shaderlab: bool) -> Pr
                         let val = val_str
                             .and_then(|s| parse_int_literal(s.trim()))
                             .unwrap_or(1);
+                        if in_shared {
+                            shared.defined.insert(name.clone(), val);
+                            shared.undefined.remove(&name);
+                        } else if is_shaderlab {
+                            local_names.insert(name.clone());
+                        }
                         env.defined.insert(name.clone(), val);
                         env.undefined.remove(&name);
                     } else {
@@ -260,6 +305,10 @@ pub fn project_source(text: &str, base_env: &MacroEnv, is_shaderlab: bool) -> Pr
             } else if let Some(rest) = strip_directive_word(dir_line, "undef") {
                 if parent_active {
                     if let Some(name) = rest.split_whitespace().next() {
+                        if in_shared {
+                            shared.defined.remove(name);
+                            shared.undefined.insert(name.to_string());
+                        }
                         env.defined.remove(name);
                         env.undefined.insert(name.to_string());
                     }
@@ -370,9 +419,7 @@ fn push_if_frame(
 
 fn strip_directive_word<'a>(s: &'a str, word: &str) -> Option<&'a str> {
     let rest = s.strip_prefix(word)?;
-    if rest.is_empty()
-        || rest.starts_with(|c: char| c.is_whitespace() || c == '(' || c == '!')
-    {
+    if rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || c == '(' || c == '!') {
         Some(rest.trim_start())
     } else {
         None
@@ -404,7 +451,7 @@ fn parse_define(rest: &str) -> Option<(String, Option<&str>)> {
     Some((name, if val.is_empty() { None } else { Some(val) }))
 }
 
-fn strip_comments_preserving_state(line: &str, in_block: &mut bool) -> String {
+pub(crate) fn strip_comments_preserving_state(line: &str, in_block: &mut bool) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0;

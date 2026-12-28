@@ -1,0 +1,726 @@
+{
+  "project": "LRP",
+  "engine": "native",
+  "targets": {
+    "uv": [
+      "DepthOnlyPass.hlsl",
+      26,
+      15
+    ],
+    "fixed": [
+      "DepthOnlyPass.hlsl",
+      31,
+      11
+    ],
+    "viewDirTS": [
+      "DepthOnlyPass.hlsl",
+      29,
+      10
+    ]
+  },
+  "entry_target": [
+    "DepthOnlyPass.hlsl",
+    36,
+    9
+  ],
+  "hashes": [
+    "19c18b74f10267ff17a9c5a31021e4ac33781325388576cfdafb16a26cd84b53",
+    "ce1eb3706142e8f88e085d4739f0cad9f3afdfa51682daed1133be46211ac8e5"
+  ],
+  "host": null,
+  "entry_hits": [],
+  "startToEntryMs": 1035.7851250000003,
+  "rssKiB": [
+    [
+      356464
+    ],
+    [
+      432256
+    ],
+    [
+      432720
+    ],
+    [
+      222448
+    ],
+    [
+      226720
+    ],
+    [
+      227232
+    ]
+  ],
+  "states": [
+    {
+      "flags": [],
+      "fields": [
+        "positionCS"
+      ],
+      "valid": true,
+      "fields_ok": true,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "fields": [
+        "UNITY_VERTEX_OUTPUT_STEREO",
+        "positionCS",
+        "uv",
+        "viewDirTS"
+      ],
+      "valid": true,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              26,
+              15
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              26,
+              15
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_ALPHATEST_ON",
+        "_PARALLAXMAP"
+      ],
+      "fields": [
+        "UNITY_VERTEX_OUTPUT_STEREO",
+        "positionCS",
+        "uv",
+        "viewDirTS"
+      ],
+      "valid": true,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              26,
+              15
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              26,
+              15
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              29,
+              10
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              29,
+              10
+            ]
+          ],
+          "ok": true,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_PARALLAXMAP"
+      ],
+      "fields": [
+        "UNITY_VERTEX_OUTPUT_STEREO",
+        "positionCS",
+        "uv",
+        "viewDirTS"
+      ],
+      "valid": true,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [],
+      "fields": [
+        "UNITY_VERTEX_OUTPUT_STEREO",
+        "positionCS",
+        "uv",
+        "viewDirTS"
+      ],
+      "valid": true,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        },
+        "fixed": {
+          "got": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "expected": [
+            [
+              "DepthOnlyPass.hlsl",
+              31,
+              11
+            ]
+          ],
+          "ok": true,
+          "query": null
+        },
+        "viewDirTS": {
+          "got": [],
+          "expected": [],
+          "ok": true,
+          "query": null
+        }
+      }
+    }
+  ],
+  "hot": [
+    {
+      "wall": 1.518458,
+      "ok": true
+    },
+    {
+      "wall": 1.6215,
+      "ok": true
+    },
+    {
+      "wall": 1.565542,
+      "ok": true
+    },
+    {
+      "wall": 1.606375,
+      "ok": true
+    },
+    {
+      "wall": 1.524625,
+      "ok": true
+    },
+    {
+      "wall": 1.547584,
+      "ok": true
+    },
+    {
+      "wall": 1.556584,
+      "ok": true
+    },
+    {
+      "wall": 2.428834,
+      "ok": true
+    },
+    {
+      "wall": 1.53075,
+      "ok": true
+    },
+    {
+      "wall": 1.500958,
+      "ok": true
+    },
+    {
+      "wall": 1.497417,
+      "ok": true
+    },
+    {
+      "wall": 1.544958,
+      "ok": true
+    },
+    {
+      "wall": 1.538458,
+      "ok": true
+    },
+    {
+      "wall": 1.538875,
+      "ok": true
+    },
+    {
+      "wall": 1.516667,
+      "ok": true
+    },
+    {
+      "wall": 1.528958,
+      "ok": true
+    },
+    {
+      "wall": 1.50575,
+      "ok": true
+    },
+    {
+      "wall": 1.538208,
+      "ok": true
+    },
+    {
+      "wall": 1.504875,
+      "ok": true
+    },
+    {
+      "wall": 1.50425,
+      "ok": true
+    },
+    {
+      "wall": 1.522208,
+      "ok": true
+    },
+    {
+      "wall": 1.52025,
+      "ok": true
+    },
+    {
+      "wall": 2.240167,
+      "ok": true
+    },
+    {
+      "wall": 1.512959,
+      "ok": true
+    },
+    {
+      "wall": 1.678584,
+      "ok": true
+    },
+    {
+      "wall": 1.495041,
+      "ok": true
+    },
+    {
+      "wall": 1.513083,
+      "ok": true
+    },
+    {
+      "wall": 1.551459,
+      "ok": true
+    },
+    {
+      "wall": 1.492834,
+      "ok": true
+    },
+    {
+      "wall": 1.487417,
+      "ok": true
+    }
+  ],
+  "switch": [
+    {
+      "wall": 92.835083,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 64.224875,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 65.252083,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 62.763375,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 78.640917,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 77.035458,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 85.370291,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 58.157375,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 72.703459,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 65.686625,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 73.778125,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 81.533083,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 62.734667,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 77.302167,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 52.774583,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 72.897292,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 73.0095,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 53.196917,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 67.70475,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 68.279083,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 48.271458,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 73.266083,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 48.848958,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 67.252208,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 37.454708,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 66.223875,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 67.7925,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 55.504875,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 67.837459,
+      "ok": true,
+      "variant_ok": true
+    },
+    {
+      "wall": 45.711708,
+      "ok": true,
+      "variant_ok": true
+    }
+  ],
+  "edit": [
+    {
+      "wall": 45.634583,
+      "ok": true
+    },
+    {
+      "wall": 69.528417,
+      "ok": true
+    },
+    {
+      "wall": 50.191583,
+      "ok": true
+    },
+    {
+      "wall": 66.13925,
+      "ok": true
+    },
+    {
+      "wall": 45.18175,
+      "ok": true
+    },
+    {
+      "wall": 61.3625,
+      "ok": true
+    },
+    {
+      "wall": 43.29675,
+      "ok": true
+    },
+    {
+      "wall": 64.510291,
+      "ok": true
+    },
+    {
+      "wall": 66.711125,
+      "ok": true
+    },
+    {
+      "wall": 50.971125,
+      "ok": true
+    },
+    {
+      "wall": 69.468417,
+      "ok": true
+    },
+    {
+      "wall": 45.378542,
+      "ok": true
+    },
+    {
+      "wall": 66.178958,
+      "ok": true
+    },
+    {
+      "wall": 48.64275,
+      "ok": true
+    },
+    {
+      "wall": 63.661542,
+      "ok": true
+    },
+    {
+      "wall": 39.297333,
+      "ok": true
+    },
+    {
+      "wall": 62.535291,
+      "ok": true
+    },
+    {
+      "wall": 66.236959,
+      "ok": true
+    },
+    {
+      "wall": 44.437125,
+      "ok": true
+    },
+    {
+      "wall": 65.660708,
+      "ok": true
+    },
+    {
+      "wall": 43.169625,
+      "ok": true
+    },
+    {
+      "wall": 61.060333,
+      "ok": true
+    },
+    {
+      "wall": 39.165708,
+      "ok": true
+    },
+    {
+      "wall": 35.042291,
+      "ok": true
+    },
+    {
+      "wall": 62.565917,
+      "ok": true
+    },
+    {
+      "wall": 70.21925,
+      "ok": true
+    },
+    {
+      "wall": 38.209375,
+      "ok": true
+    },
+    {
+      "wall": 35.324541,
+      "ok": true
+    },
+    {
+      "wall": 69.867583,
+      "ok": true
+    },
+    {
+      "wall": 64.943958,
+      "ok": true
+    }
+  ],
+  "typing_": {
+    "fields": [
+      "UNITY_VERTEX_OUTPUT_STEREO",
+      "positionCS",
+      "uv",
+      "viewDirTS"
+    ],
+    "completion": null,
+    "status": null,
+    "uv": true
+  },
+  "typing_u": {
+    "fields": [
+      "UNITY_VERTEX_OUTPUT_STEREO",
+      "uv"
+    ],
+    "completion": null,
+    "status": null,
+    "uv": true
+  }
+}

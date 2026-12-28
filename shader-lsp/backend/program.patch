@@ -1,0 +1,102 @@
+diff --git a/src/ShaderLab.LanguageServer/LspServer.cs b/src/ShaderLab.LanguageServer/LspServer.cs
+--- a/src/ShaderLab.LanguageServer/LspServer.cs
++++ b/src/ShaderLab.LanguageServer/LspServer.cs
+@@ -40,6 +40,10 @@
+             this.log = log;
+             connection.BeforeDispatch = ValidateDispatch;
+             connection.Register("initialize", Initialize);
++            var programs = new ProgramAnalysis();
++            connection.Register("winc/source", programs.Update);
++            connection.Register("winc/program", programs.Query);
++            connection.Register("winc/warm", programs.Warm);
+             connection.Register("initialized", Initialized);
+             connection.Register("shutdown", Shutdown);
+             connection.Register("exit", Exit);
+diff --git a/src/ShaderLab.LanguageServer/Protocol/MessageFraming.cs b/src/ShaderLab.LanguageServer/Protocol/MessageFraming.cs
+--- a/src/ShaderLab.LanguageServer/Protocol/MessageFraming.cs
++++ b/src/ShaderLab.LanguageServer/Protocol/MessageFraming.cs
+@@ -100,8 +100,11 @@
+             }
+ 
+             byte[] header = Encoding.ASCII.GetBytes("Content-Length: " + body.Length.ToString(CultureInfo.InvariantCulture) + "\r\n\r\n");
+-            await output.WriteAsync(header.AsMemory(), cancellationToken).ConfigureAwait(false);
+-            await output.WriteAsync(body.AsMemory(), cancellationToken).ConfigureAwait(false);
+-            await output.FlushAsync(cancellationToken).ConfigureAwait(false);
++            // A cancellation between header and body would corrupt every later response.
++            // Cancel before committing, then finish this frame under the existing write gate.
++            cancellationToken.ThrowIfCancellationRequested();
++            await output.WriteAsync(header.AsMemory(), CancellationToken.None).ConfigureAwait(false);
++            await output.WriteAsync(body.AsMemory(), CancellationToken.None).ConfigureAwait(false);
++            await output.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+         }
+     }
+diff --git a/src/ShaderLab.Preprocessing/GuardedPreprocessor.cs b/src/ShaderLab.Preprocessing/GuardedPreprocessor.cs
+--- a/src/ShaderLab.Preprocessing/GuardedPreprocessor.cs
++++ b/src/ShaderLab.Preprocessing/GuardedPreprocessor.cs
+@@ -45,4 +45,29 @@
+         private static readonly ConditionalWeakTable<TextSnapshot, Dictionary<SliceCacheKey, CachedDefine>> ParsedDefineCache = new();
+ 
++        // Only independently tokenized slices are transferable. Keep absolute UTF-16
++        // spans and policy; never transplant active macro bindings or presence conditions.
++        public static void ReuseUnchangedSlices(TextSnapshot before, TextSnapshot after)
++        {
++            void Copy<T>(ConditionalWeakTable<TextSnapshot, Dictionary<SliceCacheKey, T>> table)
++            {
++                if (!table.TryGetValue(before, out var old)) return;
++                var next = table.GetOrCreateValue(after);
++                lock (old)
++                lock (next)
++                {
++                    foreach (var pair in old)
++                    {
++                        var k = pair.Key;
++                        if (k.Start + k.Length <= after.Length &&
++                            before.Text.AsSpan(k.Start, k.Length).SequenceEqual(after.Text.AsSpan(k.Start, k.Length)))
++                            next.TryAdd(k, pair.Value);
++                    }
++                }
++            }
++            if (ReferenceEquals(before, after)) return;
++            Copy(RawSliceCache);
++            Copy(ParsedDefineCache);
++        }
++
+         private static MacroExpansionResult TokenizeRawSlice(TextSnapshot document, TextSpan span, string uri, DefineContinuationPolicy policy, CancellationToken cancellation)
+         {
+diff --git a/src/ShaderLab.Workspaces/DependencySnapshot.cs b/src/ShaderLab.Workspaces/DependencySnapshot.cs
+--- a/src/ShaderLab.Workspaces/DependencySnapshot.cs
++++ b/src/ShaderLab.Workspaces/DependencySnapshot.cs
+@@ -196,5 +196,6 @@
+             }
+         }
+-        public bool IsCurrent(CancellationToken token = default)
++        public bool IsCurrent(CancellationToken token = default) => IsCurrent(token, null);
++        public bool IsCurrent(CancellationToken token, Func<WorkspaceFile, WorkspaceFile, bool>? equivalent)
+         {
+             lock (gate)
+@@ -236,5 +237,5 @@
+                 if (before.IsOverlay != now.IsOverlay || before.Uri != now.Uri) { return false; }
+                 if (before.IsOverlay)
+-                { if (!ReferenceEquals(before.Snapshot, now.Snapshot)) { return false; } }
++                { if (!ReferenceEquals(before.Snapshot, now.Snapshot) && equivalent?.Invoke(before, now) != true) { return false; } }
+                 else if (!string.Equals(before.Snapshot.Text, now.Snapshot.Text, StringComparison.Ordinal)) { return false; }
+             }
+diff --git a/src/ShaderLab.LanguageServer/Analysis/ComposedHlsl.cs b/src/ShaderLab.LanguageServer/Analysis/ComposedHlsl.cs
+--- a/src/ShaderLab.LanguageServer/Analysis/ComposedHlsl.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/ComposedHlsl.cs
+@@ -87,6 +87,13 @@
+                 int start = text.Length; text.Append(token.Text); map.Add((new TextSpan(start, token.Text.Length), token)); text.Append(' ');
+             }
+-            var parse = HlslParser.Parse(HlslSource.FromDocument(new TextSnapshot(text.ToString(), 0)), cancellation);
+-            return new ComposedHlsl(HlslBinder.Bind(parse, cancellation), map, files, hostUri, host);
++            string expanded = text.ToString();
++            // Only the normalized, expanded text enters the parser and binder.
++            // The source map and conditional environment always belong to this build.
++            if (!RegionReuse.TryTake(files, expanded, out var semantics))
++            {
++                var parse = HlslParser.Parse(HlslSource.FromDocument(new TextSnapshot(expanded, 0)), cancellation);
++                semantics = HlslBinder.Bind(parse, cancellation);
++            }
++            return new ComposedHlsl(semantics, map, files, hostUri, host);
+         }
+         public IEnumerable<int> Offsets(string uri, int offset, bool cursor = false)

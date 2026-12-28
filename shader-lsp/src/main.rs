@@ -2,6 +2,7 @@ mod completion;
 mod dxc;
 mod ownself;
 mod preprocessor;
+mod program;
 mod protocol;
 mod semantic;
 mod shaderlab;
@@ -62,6 +63,13 @@ impl DocState {
             ctx.primary_entry().map(|ep| (ep.stage, ep.name.as_str()))
         }
 
+        if self
+            .selected_context_id
+            .as_ref()
+            .is_some_and(|id| !contexts.iter().any(|c| &c.id == id))
+        {
+            self.selected_context_id = None;
+        }
         let old = std::mem::replace(&mut self.available_contexts, contexts);
         old.len() != self.available_contexts.len()
             || old.iter().zip(&self.available_contexts).any(|(a, b)| {
@@ -92,9 +100,22 @@ impl DocState {
             .or_else(|| self.available_contexts.first())
     }
 
+    // Requested keywords from another consumer must not become external defines.
+    fn keywords_for(&self, ctx: &ShaderContext) -> BTreeMap<String, bool> {
+        let mut states = ctx.resolve_keyword_states(&self.enabled_keywords);
+        for name in &self.enabled_keywords {
+            let declares =
+                |c: &ShaderContext| c.keyword_groups.iter().any(|g| g.keywords.contains(name));
+            if !declares(ctx) && self.available_contexts.iter().any(declares) {
+                states.insert(name.clone(), false);
+            }
+        }
+        states
+    }
+
     fn resolved_keywords(&self) -> BTreeMap<String, bool> {
         if let Some(ctx) = self.active_context() {
-            ctx.resolve_keyword_states(&self.enabled_keywords)
+            self.keywords_for(ctx)
         } else {
             self.enabled_keywords
                 .iter()
@@ -136,8 +157,38 @@ impl DocState {
     }
 
     fn recompute_projection(&mut self) {
-        let env = self.build_macro_env();
-        self.projection = project_source(self.text.as_str(), &env, self.is_shaderlab());
+        let mut env = self.build_macro_env();
+        if let Some(ctx) = self.active_context() {
+            for other in &self.available_contexts {
+                for key in other.host_macros.keys() {
+                    if !env.defined.contains_key(key) {
+                        env.undefined.insert(key.clone());
+                    }
+                }
+            }
+            for (name, v) in &ctx.host_macros {
+                if let Some(v) = v {
+                    env.defined.insert(name.clone(), *v);
+                    env.undefined.remove(name);
+                } else {
+                    env.defined.remove(name);
+                    env.undefined.insert(name.clone());
+                }
+            }
+        }
+        self.projection = if self.is_shaderlab() {
+            let mut programs = self.available_contexts.iter().peekable();
+            preprocessor::project_programs(&self.text, &env, true, |line| {
+                let ctx = programs.next_if(|ctx| ctx.block_start_line == line)?;
+                Some(MacroEnv::from_context(
+                    &self.keywords_for(ctx),
+                    ctx.target,
+                    ctx.primary_entry().map(|ep| stage_to_macro(ep.stage)),
+                ))
+            })
+        } else {
+            project_source(&self.text, &env, false)
+        };
         self.cached_semantic_tokens = None;
     }
 }
@@ -165,6 +216,7 @@ struct Server {
     snippets: bool,
     client_supports_semantic_refresh: bool,
     client_supports_document_context: bool,
+    context_lines: bool,
     shutdown_requested: bool,
 }
 
@@ -182,6 +234,7 @@ impl Server {
             snippets: false,
             client_supports_semantic_refresh: false,
             client_supports_document_context: false,
+            context_lines: false,
             shutdown_requested: false,
         }
     }
@@ -210,7 +263,8 @@ impl Server {
         if !self.client_supports_document_context {
             return;
         }
-        let items = build_document_context_items(doc);
+        let track = self.context_lines && doc.is_shaderlab();
+        let items = build_document_context_items(doc, track);
         let msg = notification(
             "winc/documentContext",
             json!({
@@ -219,6 +273,7 @@ impl Server {
                     "version": doc.version,
                 },
                 "items": items,
+                "trackLine":track && doc.available_contexts.len()>1,
             }),
         );
         self.send(&msg);
@@ -243,6 +298,10 @@ impl Server {
             .pointer("/capabilities/workspace/semanticTokens/refreshSupport")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        self.context_lines = params
+            .pointer("/capabilities/experimental/contextLine")
+            .and_then(Value::as_bool)
+            == Some(true);
         self.client_supports_document_context = params
             .pointer("/capabilities/experimental/documentContext")
             .and_then(Value::as_bool)
@@ -344,12 +403,21 @@ impl Server {
             if doc.path == path {
                 continue;
             }
-            let contexts = structural
-                .then(|| self.index.contexts_for_file(ws, &doc.path))
-                .filter(|new| new != &doc.available_contexts);
+            let contexts = (structural
+                || doc
+                    .available_contexts
+                    .iter()
+                    .any(|ctx| ctx.shader_path == path))
+            .then(|| self.index.contexts_for_file(ws, &doc.path))
+            .filter(|new| new != &doc.available_contexts);
             let affected = self.index.depends_on(&doc.path, path)
                 || doc.active_context().is_some_and(|c| {
                     c.shader_path == path
+                        || self
+                            .index
+                            .reverse_contexts
+                            .get(path)
+                            .is_some_and(|list| list.iter().any(|other| other.id == c.id))
                         || c.preamble_includes
                             .iter()
                             .any(|p| p == path || self.index.depends_on(p, path))
@@ -382,6 +450,13 @@ impl Server {
             return;
         };
         let path = doc.path.clone();
+        if let Some(worker) = &mut self.ownself {
+            if let Err(err) =
+                worker.notify("winc/source", json!({"uri":uri,"text":doc.text.as_str()}))
+            {
+                eprintln!("[winc-shader-lsp] source overlay: {err}");
+            }
+        }
         self.signatures.invalidate(uri, &path, opening);
         Arc::make_mut(&mut self.index.open).insert(path.clone(), Arc::clone(&doc.text));
         let structural = self.index.update_file_canon(ws, &path, &doc.text);
@@ -397,6 +472,15 @@ impl Server {
         doc.recompute_projection();
         self.sync_and_schedule(uri, delay, opening || menu);
         self.refresh_dependents(&path, structural);
+        if opening {
+            self.warm(uri);
+        }
+    }
+
+    fn warm(&mut self, uri: &str) {
+        if let (Some(worker), Some(doc)) = (&mut self.ownself, self.docs.get(uri)) {
+            worker.warm(doc);
+        }
     }
 
     fn sync_and_schedule(&mut self, uri: &str, debounce_ms: u64, menu_changed: bool) {
@@ -430,6 +514,10 @@ impl Server {
                 version: doc.version,
                 ticket: 0,
                 context: doc.active_context().cloned(),
+                shared_ranges: doc
+                    .active_context()
+                    .map(|ctx| self.index.shared_ranges(ctx))
+                    .unwrap_or_default(),
                 defines: doc.build_dxc_defines(),
                 open_buffers: Arc::clone(&self.index.open),
                 debounce_ms,
@@ -486,6 +574,43 @@ impl Server {
         self.update_source(&uri, true, 0);
     }
 
+    fn context_line(&mut self, params: &Value) {
+        if !self.context_lines {
+            return;
+        }
+        let (Some(uri), Some(line), Some(version)) = (
+            params.pointer("/textDocument/uri").and_then(Value::as_str),
+            params["line"].as_u64(),
+            params["version"].as_i64(),
+        ) else {
+            return;
+        };
+        let uri = canonicalize_uri(uri);
+        let Some(doc) = self.docs.get_mut(&uri) else {
+            return;
+        };
+        if !doc.is_shaderlab() || doc.version != version {
+            return;
+        }
+        let Some(ctx) = doc
+            .available_contexts
+            .iter()
+            .find(|c| (c.block_start_line as u64..=c.block_end_line as u64).contains(&line))
+        else {
+            return;
+        };
+        if doc.active_context().is_some_and(|old| old.id == ctx.id) {
+            return;
+        }
+        doc.selected_context_id = Some(ctx.id.clone());
+        doc.context_seq += 1;
+        doc.cached_semantic_tokens = None;
+        self.signatures.forget_call(&uri);
+        self.sync_and_schedule(&uri, 180, true);
+        self.warm(&uri);
+        self.send_semantic_refresh();
+    }
+
     fn handle_did_change(&mut self, params: &Value) {
         let Some(raw_uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
             return;
@@ -534,6 +659,7 @@ impl Server {
         };
         self.signatures.invalidate(&uri, &doc.path, true);
         if let Some(own) = &mut self.ownself {
+            let _ = own.notify("winc/source", json!({"uri":uri}));
             own.close_document(&uri);
         }
         if let Some(dxc) = &self.dxc {
@@ -587,7 +713,7 @@ impl Server {
             is_sl,
             &doc.path,
             &self.index,
-            doc.active_context(),
+            doc.context_at(pos),
             &doc.enabled_keywords,
         ) {
             self.send(&response_ok(id, local_res));
@@ -618,9 +744,12 @@ impl Server {
         }
 
         let raw = match &mut self.ownself {
-            Some(own) => own
-                .call("textDocument/completion", forwarded)
-                .unwrap_or_else(|_| json!({ "isIncomplete": false, "items": [] })),
+            Some(own) => doc
+                .member_at(pos)
+                .then(|| own.program(doc, pos, "complete", None))
+                .flatten()
+                .or_else(|| own.call("textDocument/completion", forwarded).ok())
+                .unwrap_or(Value::Null),
             None => json!({ "isIncomplete": false, "items": [] }),
         };
         let mut res = enhance_completion(raw, text_arc.as_str(), pos, is_sl);
@@ -683,11 +812,33 @@ impl Server {
 
         // 2. Direct `#pragma vertex/fragment/kernel <entry>` jump (fills S0 ownself 0/3 gap!)
         if let Some(ep) = self.index.find_pragma_entry_at(&doc.path, pos) {
+            if doc.is_shaderlab() {
+                if let Some((path, range)) = self.index.direct_entry(&doc.path, &doc.text, &ep) {
+                    self.send(&response_ok(
+                        id,
+                        json!([Location {
+                            uri: path_to_uri(&path),
+                            range
+                        }]),
+                    ));
+                    return;
+                }
+            }
+            if let Some(result) = self
+                .ownself
+                .as_mut()
+                .and_then(|own| own.program(doc, pos, "entry", Some(&ep)))
+            {
+                self.send(&response_ok(id, result));
+                return;
+            }
             if let Some(ws) = &self.ws {
-                if let Some((target_path, range)) = self
-                    .index
-                    .locate_function_definition(ws, &doc.path, &doc.text, &ep.name)
-                {
+                if let Some((target_path, range)) = self.index.locate_function_definition(
+                    ws,
+                    &doc.path,
+                    &doc.projection.projected_text,
+                    &ep,
+                ) {
                     let loc = Location {
                         uri: path_to_uri(&target_path),
                         range,
@@ -696,8 +847,20 @@ impl Server {
                     return;
                 }
             }
+            if doc.is_shaderlab() {
+                self.send(&response_ok(id, Value::Null));
+                return;
+            }
         }
 
+        if let Some(result) = self
+            .ownself
+            .as_mut()
+            .and_then(|own| own.program(doc, pos, "definition", None))
+        {
+            self.send(&response_ok(id, result));
+            return;
+        }
         // 3. Delegate to ownself on projected active buffer & filter inactive hits
         let mut forwarded = params.clone();
         if let Some(td) = forwarded
@@ -752,8 +915,11 @@ impl Server {
             forwarded["activeMacroNames"] = json!(names);
         }
         let raw = match &mut self.ownself {
-            Some(own) => own
-                .call("textDocument/hover", forwarded)
+            Some(own) => doc
+                .member_at(pos)
+                .then(|| own.program(doc, pos, "hover", None))
+                .flatten()
+                .or_else(|| own.call("textDocument/hover", forwarded).ok())
                 .unwrap_or(Value::Null),
             None => Value::Null,
         };
@@ -764,7 +930,7 @@ impl Server {
             pos,
             doc.is_shaderlab(),
             ws_root,
-            doc.active_context(),
+            doc.context_at(pos),
             &doc.enabled_keywords,
         );
         self.send(&response_ok(id, cleaned));
@@ -1020,6 +1186,7 @@ impl Server {
 
                 if let Some((active_id, seq, resolved)) = updated {
                     self.sync_and_schedule(&uri, 0, true);
+                    self.warm(&uri);
                     self.send_semantic_refresh();
                     self.send(&response_ok(
                         id,
@@ -1081,7 +1248,12 @@ impl Server {
                 };
 
                 if let Some((active_id, seq, resolved, inactive)) = updated {
-                    self.sync_and_schedule(&uri, 0, true);
+                    // Rapid variant rotations often hit a validated answer.
+                    // Debounce compilation and avoid a speculative full rebuild.
+                    self.sync_and_schedule(&uri, 75, true);
+                    if let Some(own) = &mut self.ownself {
+                        let _ = own.notify("winc/warm", json!({"cancel": true}));
+                    }
                     self.send_semantic_refresh();
                     self.send(&response_ok(
                         id,
@@ -1112,25 +1284,7 @@ impl Server {
                     if doc.enabled_keywords.contains(keyword) {
                         doc.enabled_keywords.remove(keyword);
                     } else {
-                        // If `keyword` belongs to a mutually exclusive group in the active context,
-                        // clear sibling keywords in that group so toggling switches cleanly.
-                        let siblings: Vec<String> = doc
-                            .active_context()
-                            .map(|ctx| {
-                                ctx.keyword_groups
-                                    .iter()
-                                    .filter(|g| {
-                                        let sel = g.selectable_keywords();
-                                        sel.len() >= 2 && sel.iter().any(|k| k == keyword)
-                                    })
-                                    .flat_map(|g| g.selectable_keywords())
-                                    .filter(|k| k != keyword)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        for sib in siblings {
-                            doc.enabled_keywords.remove(&sib);
-                        }
+                        // Keep requested selections; the active group resolves suppression.
                         doc.enabled_keywords.insert(keyword.to_string());
                     }
                     doc.context_seq += 1;
@@ -1146,7 +1300,12 @@ impl Server {
                 };
 
                 if let Some((active_id, seq, resolved, inactive)) = updated {
-                    self.sync_and_schedule(&uri, 0, true);
+                    // Rapid variant rotations often hit a validated answer.
+                    // Debounce compilation and avoid a speculative full rebuild.
+                    self.sync_and_schedule(&uri, 75, true);
+                    if let Some(own) = &mut self.ownself {
+                        let _ = own.notify("winc/warm", json!({"cancel": true}));
+                    }
                     self.send_semantic_refresh();
                     self.send(&response_ok(
                         id,
@@ -1200,6 +1359,7 @@ impl Server {
                 "exit" => {
                     break;
                 }
+                "winc/contextLine" => self.context_line(&params),
                 "textDocument/didOpen" => self.handle_did_open(&params),
                 "textDocument/didChange" => self.handle_did_change(&params),
                 "textDocument/didSave" => self.handle_did_save(&params),
@@ -1250,13 +1410,13 @@ impl Server {
     }
 }
 
-fn build_document_context_items(doc: &DocState) -> Vec<Value> {
+fn build_document_context_items(doc: &DocState, track: bool) -> Vec<Value> {
     let mut items = Vec::new();
     let is_sl = doc.is_shaderlab();
     let active_ctx = doc.active_context();
 
     // 1. Shader/Pass Context Selector Pill
-    if !doc.available_contexts.is_empty() {
+    if !track && !doc.available_contexts.is_empty() {
         let active_label = match active_ctx {
             Some(_) if doc.selected_context_id.is_none() => "自动".to_string(),
             Some(ctx) => short_context_label(ctx, is_sl),
@@ -1370,7 +1530,7 @@ fn build_document_context_items(doc: &DocState) -> Vec<Value> {
     let mut extra_enabled: Vec<&String> = doc
         .enabled_keywords
         .iter()
-        .filter(|k| !seen_kws.contains(*k))
+        .filter(|k| !seen_kws.contains(*k) && resolved.get(*k) == Some(&true))
         .collect();
     extra_enabled.sort();
     for kw in extra_enabled {

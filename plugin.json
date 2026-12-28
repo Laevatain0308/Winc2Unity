@@ -30,6 +30,20 @@
     }
   ],
   "contributes": {
+    "buttons": [
+      {
+        "command": "context:variants",
+        "where": "toolbar",
+        "title": "%shader.variants%",
+        "when": { "languages": ["shaderlab", "unity-hlsl"] }
+      },
+      {
+        "command": "context:context",
+        "where": "toolbar",
+        "title": "%shader.context%",
+        "when": { "languages": ["shaderlab", "unity-hlsl"] }
+      }
+    ],
     "languages": [
       {
         "id": "shaderlab",

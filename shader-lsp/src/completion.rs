@@ -2120,6 +2120,7 @@ struct Attributes {
                 keywords: vec!["_".into(), "_ALPHATEST_ON".into()],
                 has_underscore: true,
             }],
+            host_macros: Default::default(),
             preamble_includes: vec![],
         };
 

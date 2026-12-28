@@ -1,0 +1,190 @@
+{
+  "project": "MMD",
+  "engine": "compose",
+  "targets": {
+    "uv": [
+      "MmdCommon.hlsl",
+      327,
+      11
+    ],
+    "fixed": [
+      "MmdCommon.hlsl",
+      325,
+      11
+    ]
+  },
+  "entry_target": [
+    "MmdCommon.hlsl",
+    342,
+    17
+  ],
+  "hashes": [
+    "02667ba02ef00c144f0b372d817b7cc8e7045b6b2c1ccfa6d05f200467263233",
+    "e76636b8ac9272c82aaf30cd3eb8a6b82f881c2fcf0a8c9cb016c56d3c709f32"
+  ],
+  "host": {
+    "result": {
+      "plans": 6
+    },
+    "ms": 34.5257,
+    "bytes": 1717944
+  },
+  "entry": {
+    "result": {
+      "error": "preprocess",
+      "count": 0,
+      "Limitations": [
+        "Invalid conditional macro name."
+      ],
+      "suspects": [
+        "Common.hlsl:#ifdef SHADER_API_XBOXONE // TODO: to move in .nda package in 21.1",
+        "UnityInput.hlsl:#ifndef DOTS_INSTANCING_ON // UnityPerDraw cbuffer doesn't exist with hybrid renderer"
+      ]
+    },
+    "ms": 181.4322,
+    "bytes": 157562200
+  },
+  "entry_hits": [],
+  "startToEntryMs": 251.6527090000018,
+  "rssKiB": [
+    [
+      95856
+    ],
+    [
+      97504
+    ]
+  ],
+  "states": [
+    {
+      "flags": [],
+      "build": {
+        "result": {
+          "error": "preprocess",
+          "count": 0,
+          "Limitations": [
+            "Invalid conditional macro name."
+          ],
+          "suspects": [
+            "Common.hlsl:#ifdef SHADER_API_XBOXONE // TODO: to move in .nda package in 21.1",
+            "UnityInput.hlsl:#ifndef DOTS_INSTANCING_ON // UnityPerDraw cbuffer doesn't exist with hybrid renderer"
+          ]
+        },
+        "ms": 32.5211,
+        "bytes": 20992200
+      },
+      "fields": null,
+      "valid": false,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": false,
+          "query": null
+        },
+        "fixed": {
+          "got": [],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "ok": false,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [
+        "_ALPHATEST_ON"
+      ],
+      "build": {
+        "result": {
+          "error": "preprocess",
+          "count": 0,
+          "Limitations": [
+            "Invalid conditional macro name."
+          ],
+          "suspects": [
+            "Common.hlsl:#ifdef SHADER_API_XBOXONE // TODO: to move in .nda package in 21.1",
+            "UnityInput.hlsl:#ifndef DOTS_INSTANCING_ON // UnityPerDraw cbuffer doesn't exist with hybrid renderer"
+          ]
+        },
+        "ms": 22.3845,
+        "bytes": 21343672
+      },
+      "fields": null,
+      "valid": false,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              327,
+              11
+            ]
+          ],
+          "ok": false,
+          "query": null
+        },
+        "fixed": {
+          "got": [],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "ok": false,
+          "query": null
+        }
+      }
+    },
+    {
+      "flags": [],
+      "build": {
+        "result": {
+          "error": "preprocess",
+          "count": 0,
+          "Limitations": [
+            "Invalid conditional macro name."
+          ],
+          "suspects": [
+            "Common.hlsl:#ifdef SHADER_API_XBOXONE // TODO: to move in .nda package in 21.1",
+            "UnityInput.hlsl:#ifndef DOTS_INSTANCING_ON // UnityPerDraw cbuffer doesn't exist with hybrid renderer"
+          ]
+        },
+        "ms": 22.624,
+        "bytes": 20991848
+      },
+      "fields": null,
+      "valid": false,
+      "fields_ok": false,
+      "jump": {
+        "uv": {
+          "got": [],
+          "expected": [],
+          "ok": false,
+          "query": null
+        },
+        "fixed": {
+          "got": [],
+          "expected": [
+            [
+              "MmdCommon.hlsl",
+              325,
+              11
+            ]
+          ],
+          "ok": false,
+          "query": null
+        }
+      }
+    }
+  ]
+}
