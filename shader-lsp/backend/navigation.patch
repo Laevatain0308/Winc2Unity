@@ -1,0 +1,67 @@
+diff --git a/src/ShaderLab.Preprocessing/GuardedStructure.cs b/src/ShaderLab.Preprocessing/GuardedStructure.cs
+--- a/src/ShaderLab.Preprocessing/GuardedStructure.cs
++++ b/src/ShaderLab.Preprocessing/GuardedStructure.cs
+@@ -151,7 +151,7 @@
+                             // including nested lists and subsequent comma declarators.
+                             state.InitializerContinuation = true;
+                         }
+-                        if (state.Braces == 0 && state.Parentheses == 0 && state.Pending.Count >= 2 && (state.Pending[0].Text == "cbuffer" || state.Pending[0].Text == "struct"))
++                        if (state.Braces == 0 && state.Parentheses == 0 && state.Pending.Count >= 2 && (state.Pending[0].Text == "namespace" || state.Pending[0].Text == "cbuffer" || state.Pending[0].Text == "struct"))
+                         {
+                             int parent = state.Scopes.Count == 0 ? -1 : state.Scopes[state.Scopes.Count - 1];
+                             var header = state.Pending.ToList();
+@@ -220,6 +220,8 @@
+                 }
+                 if (frontier.Any(s => s.Pending.Count != 0 || s.Scopes.Count != 0 || s.Braces != 0 || s.Parentheses != 0 || s.Brackets != 0 || s.Closure == "struct"))
+                 { status = GuardedAnalysisStatus.Incomplete; limitations.Add("Unfinished guarded structural continuation."); }
++                if (limitations.Count == 0 && scopes.Any(s => s.Kind == "namespace"))
++                    NamespaceProjection.Apply(scopes, declarations, cancellation);
+             }
+             catch (GuardedAnalysisException error) { status = error.Status; limitations.Add(error.Message); }
+             catch (InvalidOperationException error) { status = GuardedAnalysisStatus.Unsupported; limitations.Add(error.Message); }
+diff --git a/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs b/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs
+--- a/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs
+@@ -101,7 +101,7 @@
+         { return BuildStructuralCore(input, snapshot, hostUri, host, cancellation, MaximumProgramParseTokens); }
+         internal static GuardedDeclarations BuildDefinitionProjection(GuardedPreprocessingResult input, DependencySnapshot snapshot, string hostUri, TextSnapshot host, CancellationToken cancellation)
+         { return BuildStructuralCore(input, snapshot, hostUri, host, cancellation, MaximumProgramParseTokens, definitionDomain: input.CleanDomain); }
+-        internal static GuardedDeclarations BuildStructuralCore(GuardedPreprocessingResult input, DependencySnapshot snapshot, string hostUri, TextSnapshot host, CancellationToken cancellation, int maximumParsedTokens, int maximumRecoveryWork = 100000, int maximumCallSiteWork = 16000000, int maximumCompletionSiteWork = 16000000, PresenceCondition? definitionDomain = null, int maximumDeclaredTypeWork = 100000)
++        internal static GuardedDeclarations BuildStructuralCore(GuardedPreprocessingResult input, DependencySnapshot snapshot, string hostUri, TextSnapshot host, CancellationToken cancellation, int maximumParsedTokens, int maximumRecoveryWork = 100000, int maximumCallSiteWork = 16000000, int maximumCompletionSiteWork = 16000000, PresenceCondition? definitionDomain = null, int maximumDeclaredTypeWork = 100000, bool navigation = false)
+         {
+             var structure = GuardedStructure.Build(input, cancellation, definitionDomain);
+             var declarations = new List<GuardedDeclaration>(); var analyses = new List<GuardedRegionAnalysis>();
+@@ -232,6 +232,11 @@
+                     var candidate = new ConditionalCandidate(new MacroEnvironment(), region.Tokens.ToList(), new List<string>());
+                     composition = ComposedHlsl.Create(candidate, snapshot, hostUri, host, cancellation);
+                 }
++                // Structural delimiters have already been validated. During an
++                // edit, omit only this malformed region from navigation. Never
++                // publish its recovered symbols or relax diagnostics/refactoring.
++                if (navigation && (composition.Semantics.Parse.Diagnostics.Count != 0 ||
++                    composition.Semantics.RootScope.Children.Any(s => !s.IsClosed))) continue;
+                 if (composition.Semantics.RootScope.Children.Any(s => !s.IsClosed))
+                 {
+                     var first = region.Tokens.FirstOrDefault();
+diff --git a/src/ShaderLab.LanguageServer/Analysis/RoutedHlslEntry.cs b/src/ShaderLab.LanguageServer/Analysis/RoutedHlslEntry.cs
+--- a/src/ShaderLab.LanguageServer/Analysis/RoutedHlslEntry.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/RoutedHlslEntry.cs
+@@ -21,7 +21,7 @@
+         private readonly TextSnapshot host;
+         private List<ComposedHlsl>? compatibility;
+         private readonly IReadOnlyList<InitialMacroSeed>? effectiveInitialMacros;
+-        public RoutedHlslEntry(TextSpan span, IEnumerable<HlslSource> segments, string uri, WorkspaceFileProvider provider, IncludeConfiguration configuration, DependencySnapshot snapshot, TextSnapshot host, CancellationToken cancellation, IReadOnlyList<InitialMacroSeed>? documentMacros = null)
++        public RoutedHlslEntry(TextSpan span, IEnumerable<HlslSource> segments, string uri, WorkspaceFileProvider provider, IncludeConfiguration configuration, DependencySnapshot snapshot, TextSnapshot host, CancellationToken cancellation, IReadOnlyList<InitialMacroSeed>? documentMacros = null, bool navigation = false)
+         {
+             Span = span; this.segments = segments.ToList().AsReadOnly(); this.uri = uri; this.provider = provider;
+             this.configuration = configuration; this.snapshot = snapshot; this.host = host;
+@@ -29,7 +29,8 @@
+             effectiveInitialMacros = guarded.EffectiveInitialMacros;
+             Preprocessing = guarded.Preprocessing;
+             Conditions = guarded.Preprocessing.Conditions;
+-            Analysis = GuardedDeclarations.BuildStructural(guarded.Preprocessing, snapshot, uri, host, cancellation);
++            Analysis = GuardedDeclarations.BuildStructuralCore(guarded.Preprocessing, snapshot, uri, host,
++                cancellation, GuardedDeclarations.MaximumProgramParseTokens, navigation: navigation);
+         }
+         // These are actual retained composition/configuration owners, never path aliases.
+         internal object CompositionIdentity => segments;

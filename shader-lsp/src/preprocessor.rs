@@ -343,6 +343,52 @@ pub fn project_programs(
         }
     }
 
+    let inactive_regions = inactive_ranges(&raw_lines, &active_lines);
+    ProjectionResult {
+        projected_text: out,
+        inactive_regions,
+        active_lines,
+    }
+}
+
+impl ProjectionResult {
+    // Inside an entry only its stage is meaningful. Outside, expose lines
+    // visible in any stage and remember which stage made the line reachable.
+    pub fn merge_stage(
+        &mut self,
+        text: &str,
+        other: Self,
+        stages: &mut [Option<crate::ShaderStageKind>],
+        stage: crate::ShaderStageKind,
+    ) {
+        let mut out = String::with_capacity(text.len());
+        for (i, (a, b)) in self
+            .projected_text
+            .split('\n')
+            .zip(other.projected_text.split('\n'))
+            .enumerate()
+        {
+            if i != 0 {
+                out.push('\n');
+            }
+            if stages[i] == Some(stage)
+                || (stages[i].is_none() && !self.active_lines[i] && other.active_lines[i])
+            {
+                out.push_str(b);
+                self.active_lines[i] = other.active_lines[i];
+                stages[i] = Some(stage);
+            } else {
+                out.push_str(a);
+            }
+        }
+        self.projected_text = out;
+        self.inactive_regions =
+            inactive_ranges(&text.split('\n').collect::<Vec<_>>(), &self.active_lines);
+    }
+}
+
+fn inactive_ranges(raw_lines: &[&str], active_lines: &[bool]) -> Vec<Range> {
+    let total = raw_lines.len();
     // Merge contiguous inactive lines into LSP ranges for textDocument/inactiveRegions
     let mut inactive_regions = Vec::new();
     let mut idx = 0usize;
@@ -363,11 +409,7 @@ pub fn project_programs(
         idx += 1;
     }
 
-    ProjectionResult {
-        projected_text: out,
-        inactive_regions,
-        active_lines,
-    }
+    inactive_regions
 }
 
 fn push_if_frame(

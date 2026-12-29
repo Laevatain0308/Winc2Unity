@@ -1,0 +1,30 @@
+--- a/src/ShaderLab.Preprocessing/GuardedStructure.cs
++++ b/src/ShaderLab.Preprocessing/GuardedStructure.cs
+@@ -57,7 +57,7 @@
+         public int PeakPendingTokens { get; private set; }
+         public int StateCopies { get; private set; }
+         public long AvoidedCopyWork { get; private set; }
+-        public static GuardedStructure Build(GuardedPreprocessingResult input, CancellationToken cancellation = default, PresenceCondition? definitionDomain = null)
++        public static GuardedStructure Build(GuardedPreprocessingResult input, CancellationToken cancellation = default, PresenceCondition? definitionDomain = null, bool navigation = false)
+         {
+             var details = new List<GuardedRejectionDetail>();
+             var scopes = new List<GuardedScopeRecord>(); var declarations = new List<GuardedStructuralDeclaration>();
+@@ -222,6 +222,7 @@
+                 { status = GuardedAnalysisStatus.Incomplete; limitations.Add("Unfinished guarded structural continuation."); }
+                 if (limitations.Count == 0 && scopes.Any(s => s.Kind == "namespace"))
+                     NamespaceProjection.Apply(scopes, declarations, cancellation);
++                if (navigation && limitations.Count == 0) EditorSyntax.Apply(declarations, input, cancellation);
+             }
+             catch (GuardedAnalysisException error) { status = error.Status; limitations.Add(error.Message); }
+             catch (InvalidOperationException error) { status = GuardedAnalysisStatus.Unsupported; limitations.Add(error.Message); }
+--- a/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs
+@@ -103,7 +103,7 @@
+         { return BuildStructuralCore(input, snapshot, hostUri, host, cancellation, MaximumProgramParseTokens, definitionDomain: input.CleanDomain); }
+         internal static GuardedDeclarations BuildStructuralCore(GuardedPreprocessingResult input, DependencySnapshot snapshot, string hostUri, TextSnapshot host, CancellationToken cancellation, int maximumParsedTokens, int maximumRecoveryWork = 100000, int maximumCallSiteWork = 16000000, int maximumCompletionSiteWork = 16000000, PresenceCondition? definitionDomain = null, int maximumDeclaredTypeWork = 100000, bool navigation = false)
+         {
+-            var structure = GuardedStructure.Build(input, cancellation, definitionDomain);
++            var structure = GuardedStructure.Build(input, cancellation, definitionDomain, navigation);
+             var declarations = new List<GuardedDeclaration>(); var analyses = new List<GuardedRegionAnalysis>();
+             var limitations = structure.Limitations.Take(64).ToList();
+             if (limitations.Count != 0) { return new GuardedDeclarations(declarations, limitations) { Status = structure.Status, RejectionDetails = structure.RejectionDetails }; }

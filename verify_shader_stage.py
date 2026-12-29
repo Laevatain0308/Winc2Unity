@@ -6,7 +6,7 @@ def main():
     root = bench.s1.PROJECTS / "MMD4Unity"
     folder = root / "Assets/MMDLocal/EndField/Shaders"
     host = folder / "Character/Endfield_Hair.shader"
-    head = folder / "Includes/EndfieldOutlinePass.hlsl"
+    head = folder / "ShaderLibrary/Passes/EndfieldOutlinePass.hlsl"
     s = bench.Session("s1", root)
     uri = host.as_uri()
 
@@ -21,14 +21,14 @@ def main():
 
     try:
         source = host.read_text()
-        test = source.replace("#pragma vertex HairVert", """#pragma vertex HairVert
+        test = source.replace("#pragma vertex LitPassVertex", """#pragma vertex LitPassVertex
 #if defined(_SCREEN_SPACE_OCCLUSION)
   #if defined(SHADER_STAGE_VERTEX)
     LeakedStage bad;
   #elif defined(SHADER_STAGE_FRAGMENT)
     ExpectedStage bad;
   #endif
-#endif""")
+#endif""", 1)
         check(lambda: s.open(host, test))
         check(lambda: s.set(host, ["_SCREEN_SPACE_OCCLUSION"], []), "ExpectedStage")
         check(lambda: s.set(host, [], []))

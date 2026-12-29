@@ -18,11 +18,13 @@ namespace ShaderLab.LanguageServer;
 
 // These buffers are the original editor contents. The ordinary LSP document store
 // contains projected text and cannot be reused across different callers of a header.
-internal sealed class ProgramAnalysis
+internal sealed partial class ProgramAnalysis
 {
     private readonly DocumentStore sources = new();
     private readonly WorkspaceFileProvider provider;
     private const int Capacity = 2;
+    // Only names, never a reference to a closed overlay or its semantic model.
+    private readonly HashSet<string> closedTypes = new(StringComparer.Ordinal);
     private readonly List<Snapshot> cache = new(Capacity);
     private sealed record Snapshot(string Shader, int Line, string Identity,
         DependencySnapshot Dependencies, RoutedHlslEntry Entry);
@@ -63,7 +65,7 @@ internal sealed class ProgramAnalysis
             if (cache.Count > 1) cache.RemoveRange(0, cache.Count - 1);
             if (cache.Count == 1 && !sources.CaptureAll().Any(d =>
                 Uri.TryCreate(d.Uri, UriKind.Absolute, out var uri) && uri.IsFile &&
-                cache[0].Dependencies.Paths.Contains(uri.LocalPath, WorkspaceFileProvider.PathComparer)))
+                cache[0].Dependencies.ContainsPath(uri.LocalPath)))
                 cache.Clear();
             // Releasing the model alone leaves large committed segments in
             // the worker. Decommit only after sustained editing and idle,
@@ -147,11 +149,20 @@ internal sealed class ProgramAnalysis
                     GuardedPreprocessor.ReuseUnchangedSlices(previous, sources.Get(uri)!.Snapshot);
             }
             provider.RefreshOverlays();
-            answers.RemoveAll(a => a.Dependencies.Paths.Contains(path, WorkspaceFileProvider.PathComparer));
+            answers.RemoveAll(a => a.Dependencies.ContainsPath(path));
+            closedTypes.Clear();
             if (text == null)
+            {
+                foreach (var model in cache)
+                foreach (var d in model.Entry.Analysis.Declarations)
+                    if (closedTypes.Count < 512 && d.Symbol.Kind == HlslSymbolKind.Structure &&
+                        d.Composition.Original(d.Symbol.Declaration)?.Uri == uri &&
+                        previous?.Text.Contains(d.Symbol.Name, StringComparison.Ordinal) == true)
+                        closedTypes.Add(d.Symbol.Name);
                 // Closed overlays fail IsCurrent, but may still donate unchanged
                 // expanded regions to the disk rebuild or match a rapid reopen.
                 cache.RemoveAll(c => WorkspaceFileProvider.PathComparer.Equals(c.Shader, path));
+            }
         }
         return Task.FromResult(JsonSerializer.SerializeToElement(Array.Empty<ProgramHit>(), ProgramJson.Default.ProgramHitArray));
     }
@@ -238,6 +249,7 @@ internal sealed class ProgramAnalysis
     {
         // Validate disk reads as well as editor overlays. Never publish a
         // completion-only placeholder into the normal dependency graph.
+        (Snapshot Model, WorkspaceFile Before, WorkspaceFile After)? body = null;
         if (!temporary)
         {
             // A failed validation can still be an undo target. Try newest first.
@@ -246,12 +258,20 @@ internal sealed class ProgramAnalysis
                 var found = cache[index];
                 if (found.Shader != shader || found.Line != line || found.Identity != variant.Identity) continue;
                 shifts.Clear();
+                WorkspaceFile? edited = null, current = null;
                 if (found.Dependencies.IsCurrent(token, (before, after) =>
                 {
                     if (SameCode(before.Snapshot, after.Snapshot)) return true;
                     if (!WorkspaceFileProvider.PathComparer.Equals(before.Path, shader))
                     {
-                        if (Shift.Between(before.Snapshot, after.Snapshot) is not { } shift) return false;
+                        if (Shift.Between(before.Snapshot, after.Snapshot) is not { } shift)
+                        {
+                            if (edited != null || body != null || !before.Path.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase))
+                                return false;
+                            edited = before;
+                            current = after;
+                            return true;
+                        }
                         shifts[before.Uri] = shift;
                         return true;
                     }
@@ -267,6 +287,11 @@ internal sealed class ProgramAnalysis
                     });
                 }))
                 {
+                    if (edited != null)
+                    {
+                        if (shifts.Count == 0) body = (found, edited, current!);
+                        continue;
+                    }
                     cache.RemoveAt(index);
                     cache.Add(found);
                     return found;
@@ -274,6 +299,16 @@ internal sealed class ProgramAnalysis
             }
         }
         shifts.Clear();
+        if (body is { } change &&
+            change.Model.Dependencies.WithOverlay(change.Before, change.After) is { } fork &&
+            change.Model.Entry.EditFunction(change.Before, change.After, fork, token) is { } rebound)
+        {
+            token.ThrowIfCancellationRequested();
+            var patched = new Snapshot(shader, line, variant.Identity, fork, rebound);
+            if (cache.Count == Capacity) cache.RemoveAt(0);
+            cache.Add(patched);
+            return patched;
+        }
         var dependencies = new DependencySnapshot(files);
         var file = dependencies.Read(shader, token);
         if (file == null) return null;
@@ -289,7 +324,7 @@ internal sealed class ProgramAnalysis
         using (new RegionReuse(dependencies, prior?.Entry.Analysis, token))
         {
             route = new RoutedHlslEntry(plan.Program.Span, segments, host.Document.Uri, files,
-                config, dependencies, host.Source, token);
+                config, dependencies, host.Source, token, navigation:true);
         }
         token.ThrowIfCancellationRequested();
         var snapshot = new Snapshot(shader, line, variant.Identity, dependencies, route);
@@ -369,52 +404,445 @@ internal sealed class ProgramAnalysis
         bool Identifier(char c) => char.IsLetterOrDigit(c) || c == '_';
         while (start > 0 && Identifier(source.Text[start-1])) start--;
         bool member = start > 0 && source.Text[start-1] == '.';
-        bool temporary = op == "complete" && member && start == offset &&
-            (offset == source.Length || !Identifier(source.Text[offset]));
         if (op == "complete" && !member) return null;
+        // Only repair the query snapshot. A standalone dangling member
+        // otherwise consumes the next statement during parser recovery.
+        int next = offset;
+        while (next < source.Length && source.Text[next] is ' ' or '\t') next++;
+        bool atLineEnd = next == source.Length || source.Text[next] is '\r' or '\n' or '}';
+        bool dangling = start == offset && (offset == source.Length || !Identifier(source.Text[offset]));
+        bool temporary = op == "complete" && (dangling || atLineEnd);
         if (temporary)
         {
+            var insert = (dangling ? "__winc_cursor" : "") + (atLineEnd ? ";" : "");
+            if (atLineEnd)
+            {
+                var stack = new Stack<char>();
+                for (int k = start-1; k >= 0 && start-k <= 2048; k--)
+                {
+                    char c = source.Text[k];
+                    if (c is ';' or '{' or '}' or '#') break;
+                    if (c is ')' or ']') stack.Push(c);
+                    if (c is not ('(' or '[')) continue;
+                    if (stack.Count > 0) stack.Pop();
+                    else if (insert.Length < 48) insert = insert.Insert(insert.Length-1, c == '(' ? ")" : "]");
+                }
+            }
             var scratch = new DocumentStore();
             foreach (var doc in sources.CaptureAll())
                 scratch.Open(doc.Uri, doc.LanguageId, doc.Uri == uri
-                    ? source.Text.Insert(offset, "__winc_cursor") : doc.Snapshot.Text, 1);
+                    ? source.Text.Insert(offset, insert) : doc.Snapshot.Text, 1);
             files = new WorkspaceFileProvider(scratch);
         }
         var snapshot = Resolve(q.GetProperty("shader").GetString()!, q.GetProperty("line").GetInt32(),
             variant, files, temporary, shifts, token);
         if (snapshot == null || snapshot.Entry.Analysis.Status != GuardedAnalysisStatus.Accepted) return null;
-        if (!temporary && snapshot.Dependencies.Paths.Contains(new Uri(uri).LocalPath, WorkspaceFileProvider.PathComparer))
+        if (!temporary && snapshot.Dependencies.ContainsPath(new Uri(uri).LocalPath))
             dependencies = snapshot.Dependencies;
         var route = snapshot.Entry;
-        var prefix = op == "complete" ? source.Text.Substring(start, offset-start) : "";
+        int originalStart = start;
+        var prefix = op is "overloads" or "scope" ? source.Text.Substring(start, offset-start) : "";
         if (shifts.TryGetValue(uri, out var edit))
         {
             offset = edit.ToOriginal(offset);
             start = edit.ToOriginal(start);
         }
         var analysis = route.Analysis;
+        if (op == "callers")
+        {
+            // The graph belongs to the active expanded route. Do not retain
+            // compositions or use the result across a dependency revision.
+            return Reachable(route, uri, start, q.GetProperty("roots").EnumerateArray()
+                .Select(e => e.GetString()!), token) ? new[] { new ProgramHit("reachable", "") }
+                : Array.Empty<ProgramHit>();
+        }
         if (op == "entry")
         {
             string? name = q.GetProperty("entry").GetString();
             return analysis.Declarations.Where(d => d.Symbol.Name == name && d.Symbol.FunctionSignature != null)
                 .Select(d => Target(d.Composition, d.Symbol)).OfType<ProgramHit>().Distinct().ToArray();
         }
+        if (op is "scope" or "overloads")
+        {
+            int left = originalStart;
+            while (left >= 2 && source.Text[left-1] == ':' && source.Text[left-2] == ':')
+            {
+                left -= 2;
+                while (left > 0 && Identifier(source.Text[left-1])) left--;
+            }
+            var scope = source.Text.Substring(left, originalStart-left);
+            var visible = analysis.Declarations
+                .Where(d => ReferenceEquals(d.Condition, route.Conditions.True))
+                .Select(d => d.Symbol).Where(sym => {
+                    string name = NamespaceProjection.Display(sym.Name);
+                    if (op == "overloads") return sym.FunctionSignature != null && name == scope + prefix;
+                    return name.StartsWith(scope, StringComparison.Ordinal) &&
+                        name.IndexOf("::", scope.Length, StringComparison.Ordinal) < 0 &&
+                        name.AsSpan(scope.Length).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+                })
+                .Select(sym => new ProgramHit(NamespaceProjection.Display(sym.Name).Substring(scope.Length),
+                    NamespaceProjection.Display(sym.Type.Name), signature: Signature(sym),
+                    kind: sym.Kind switch { HlslSymbolKind.Function => 3, HlslSymbolKind.Structure => 22, _ => 6 }))
+                .DistinctBy(h => op == "overloads" ? h.signature : h.name);
+            if (op == "scope")
+            {
+                var aliases = EditorSyntax.Aliases(route.Preprocessing)
+                    .Select(a => (Name: NamespaceProjection.Display(a.Name.Text), Type: NamespaceProjection.Display(a.Type)))
+                    .Where(a => a.Name.StartsWith(scope, StringComparison.Ordinal) &&
+                        a.Name.IndexOf("::", scope.Length, StringComparison.Ordinal) < 0 &&
+                        a.Name.AsSpan(scope.Length).StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    .Select(a => new ProgramHit(a.Name.Substring(scope.Length), a.Type,
+                        signature: "typedef " + a.Type + " " + a.Name, kind: 22));
+                visible = aliases.Concat(visible);
+            }
+            return visible.Take(512).ToArray();
+        }
         if (op == "complete")
         {
-            var result = GuardedLookup.CompleteMembers(analysis, route.Conditions, uri, offset,
-                prefix, token);
-            if (result.Status != GuardedQueryStatus.Resolved || result.Truncated) return null;
-            return result.Candidates.Select(c => new ProgramHit(c.Symbol.Name, c.Symbol.Type.Name))
+            var result = GuardedLookup.CompleteMembers(analysis, route.Conditions, uri, start,
+                "", token);
+            if (result.Truncated) return null;
+            if (result.Status != GuardedQueryStatus.Resolved || result.Candidates.Count == 0)
+                return ChainMembers(route, uri, start, true, token);
+            return result.Candidates.Select(c => new ProgramHit(c.Symbol.Name, NamespaceProjection.Display(c.Symbol.Type.Name)))
                 .DistinctBy(h => h.name).ToArray();
         }
         if (start < offset) offset = start;
+        if (!member && op is "definition" or "hover")
+        {
+            foreach (var region in analysis.Regions)
+            foreach (int at in region.Composition.Offsets(uri, offset))
+            {
+                var origin = region.Composition.FindOriginToken(at, token.ThrowIfCancellationRequested);
+                if (EditorSyntax.Get(origin)?.Alias is not { } alias ||
+                    route.PhysicalSource(alias.Uri) is not { } file) continue;
+                var a = file.GetPosition(alias.Span.Start);
+                var b = file.GetPosition(alias.Span.End);
+                return new[] { new ProgramHit(alias.Text, origin!.Text, alias.Uri, a.Line, a.Character,
+                    b.Line, b.Character, "typedef " + NamespaceProjection.Display(origin.Text) + " " + alias.Text) };
+            }
+        }
+        if (!member && op == "definition" && SourceDefinition(route, uri, offset, token) is { } original)
+            return original;
         var query = GuardedLookup.Query(analysis,route.Conditions,uri,offset,token);
+        if (!member && query.Status == GuardedQueryStatus.UnsupportedContext &&
+            PastedResource(route, uri, offset, token) is { } resource) return new[] { resource };
+        if (member && !query.Truncated && query.Status != GuardedQueryStatus.Resolved &&
+            ChainMembers(route, uri, offset, false, token) is { } fields) return fields;
         if (member && query.Status == GuardedQueryStatus.NoBinding && !query.Truncated)
             return Array.Empty<ProgramHit>();
         if (query.Status != GuardedQueryStatus.Resolved || query.Truncated) return null;
-        var mapped = query.Candidates.Select(c => Target(c.Composition,c.Symbol))
+        var mapped = NarrowCall(route, uri, offset, query.Candidates, token).Select(c => Target(c.Composition,c.Symbol))
             .OfType<ProgramHit>().Distinct().ToArray();
         return mapped.Length == 0 ? null : mapped;
+    }
+
+    // A texture parameter used solely for token pasting (e.g. tex##_ST)
+    // has no binding in the expanded tree. Only link a unique active resource
+    // when this exact argument feeds the paste operator.
+    private static ProgramHit? PastedResource(RoutedHlslEntry route, string uri, int start,
+        CancellationToken token)
+    {
+        var pp = route.Preprocessing;
+        foreach (var fragment in pp.Output.Fragments)
+        {
+            var raw = fragment.Tokens;
+            if (raw.Count == 0 || raw[0].Uri != uri || raw[0].Span.Start > start ||
+                raw[^1].Span.End <= start || !ReferenceEquals(fragment.Condition, pp.Conditions.True)) continue;
+            for (int i = 2; i + 1 < raw.Count; i++)
+            {
+                if (raw[i].Span.Start != start || raw[i-1].Text is not ("(" or ",") ||
+                    raw[i+1].Text is not (")" or ",")) continue;
+                int depth = 0, arg = 0;
+                for (int j = i - 1; j > 0 && j >= i - 512; j--)
+                {
+                    if (raw[j].Text == ")") depth++;
+                    if (raw[j].Text == "," && depth == 0) arg++;
+                    if (raw[j].Text != "(" || depth-- != 0) continue;
+                    var defs = pp.Macros.AtVersion(raw[j-1].Text, fragment.MacroVersion, token);
+                    if (defs.Count != 1 || !ReferenceEquals(defs[0].Condition, pp.Conditions.True) ||
+                        defs[0].Definition is not { Parameters: { } parameters } def || arg >= parameters.Count) break;
+                    var body = def.Replacement;
+                    if (!body.Zip(body.Skip(1)).Any(pair =>
+                        pair.First.Text == parameters[arg] && pair.Second.Text == "##" ||
+                        pair.First.Text == "##" && pair.Second.Text == parameters[arg])) break;
+                    var hits = route.Analysis.Declarations.Where(d => d.Symbol.Name == raw[i].Text &&
+                        d.Symbol.Type.Kind == HlslTypeKind.Resource && ReferenceEquals(d.Condition, pp.Conditions.True))
+                        .Select(d => Target(d.Composition, d.Symbol)).OfType<ProgramHit>().Distinct().Take(2).ToList();
+                    return hits.Count == 1 ? hits[0] : null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static string TypeKey(HlslType type)
+    {
+        if (type.ArrayDimension?.ConstantExtent is int n && type.ElementType != null)
+            return TypeKey(type.ElementType) + "[" + n + "]";
+        if (type.ResourceSyntax is { } resource)
+            return type.Name + string.Concat(resource.GenericTokens.Select(t => t.Text));
+        return type.Name;
+    }
+
+    private static string? ResourceElement(string resource, string operation)
+    {
+        int open = resource.IndexOf('<');
+        string name = open < 0 ? resource : resource[..open];
+        if (name is "ByteAddressBuffer" or "RWByteAddressBuffer")
+            return operation switch { "Load" => "uint", "Load2" => "uint2", "Load3" => "uint3", "Load4" => "uint4", _ => null };
+        if (open < 0 || !resource.EndsWith('>')) return null;
+        var element = Substitution.Arguments(resource[(open+1)..^1])[0];
+        if (name is "Buffer" or "RWBuffer" or "StructuredBuffer" or "RWStructuredBuffer")
+            return operation is "[]" or "Load" ? element : null;
+        if (name == "ConsumeStructuredBuffer" && operation == "Consume") return element;
+        if (!name.StartsWith("Texture", StringComparison.Ordinal) &&
+            !name.StartsWith("RWTexture", StringComparison.Ordinal)) return null;
+        if (operation is "[]" or "Load") return element;
+        if (name.StartsWith("RW", StringComparison.Ordinal) || name.Contains("MS", StringComparison.Ordinal)) return null;
+        return operation switch {
+            "Sample" or "SampleLevel" or "SampleBias" or "SampleGrad" => element,
+            "SampleCmp" or "SampleCmpLevelZero" or "SampleCmpLevel" => "float",
+            "Gather" or "GatherRed" or "GatherGreen" or "GatherBlue" or "GatherAlpha" =>
+                Numeric.Parse(element) is { } n ? n.Scalar + "4" : null,
+            _ => null
+        };
+    }
+
+    private static IEnumerable<GuardedAggregateMember> Fields(RoutedHlslEntry route, string type)
+    {
+        var containers = route.Analysis.Declarations.Where(d => d.Symbol.Kind == HlslSymbolKind.Structure &&
+            d.Symbol.Name == type && ReferenceEquals(d.Condition, route.Conditions.True)).Take(2).ToArray();
+        return containers.Length != 1 ? Enumerable.Empty<GuardedAggregateMember>() :
+            route.Analysis.Members.Where(m => m.Container == containers[0].Container &&
+                ReferenceEquals(m.Condition, route.Conditions.True));
+    }
+
+    // The native lookup only handles a simple name before the dot.
+    private ProgramHit[]? ChainMembers(RoutedHlslEntry route, string uri, int start,
+        bool complete, CancellationToken token)
+    {
+        foreach (var region in route.Analysis.Regions)
+        {
+            token.ThrowIfCancellationRequested();
+            var unit = region.Composition;
+            foreach (var at in unit.Offsets(uri, start))
+            foreach (var expr in unit.Semantics.ExpressionTypes.Keys)
+            {
+                if (expr.Kind != HlslNodeKind.MemberExpression ||
+                    expr.Elements.LastOrDefault() is not HlslToken field || field.Span.Start != at ||
+                    expr.Elements[0] is not HlslNode owner) continue;
+                if (owner.Kind == HlslNodeKind.NameExpression)
+                {
+                    // An overlay-only structure was removed. A name-only workspace
+                    // fallback can resurrect its field from another translation unit.
+                    if (closedTypes.Count != 0 &&
+                        unit.Semantics.ExpressionTypes.TryGetValue(owner, out var receiver) &&
+                        receiver.Kind == HlslTypeKind.Unknown && closedTypes.Contains(receiver.Name) &&
+                        unit.Semantics.Bindings.Any(b => b.Span.Equals(owner.Span) && b.Candidates.Count == 1) &&
+                        !route.Analysis.Declarations.Any(d => d.Symbol.Name == receiver.Name))
+                        return Array.Empty<ProgramHit>();
+                    continue;
+                }
+                if (ArgumentType(route, unit, owner, token) is not { } type) return null;
+                var hits = Fields(route, type).Where(m => complete || m.Symbol.Name == field.Text)
+                    .Select(m => Target(m.Composition, m.Symbol)).OfType<ProgramHit>().Distinct().ToArray();
+                return hits.Length == 0 ? null : hits;
+            }
+        }
+        return null;
+    }
+
+    // Each region is bound separately. Recover cross-region field types from
+    // source origins, and infer swizzles only on verified vector receivers.
+    private static string? ArgumentType(RoutedHlslEntry route, ComposedHlsl unit,
+        HlslNode node, CancellationToken token, int depth = 0)
+    {
+        token.ThrowIfCancellationRequested();
+        if (depth > 12 || !unit.Semantics.ExpressionTypes.TryGetValue(node, out var type)) return null;
+        var child = node.Elements.OfType<HlslNode>().FirstOrDefault();
+        if (node.Kind is HlslNodeKind.ParenthesizedExpression or HlslNodeKind.UnaryExpression && child != null)
+            return ArgumentType(route, unit, child, token, depth+1);
+        if (node.Kind == HlslNodeKind.NameExpression && node.Elements[0] is HlslToken word &&
+            word.Text is "true" or "false") return "bool";
+        if (node.Kind == HlslNodeKind.NameExpression && type.Kind == HlslTypeKind.Unknown &&
+            node.Elements[0] is HlslToken id && (type.Name == "?" || type.Name == id.Text))
+        {
+            var globals = route.Analysis.Declarations.Where(d => d.Symbol.Kind == HlslSymbolKind.Variable &&
+                d.Symbol.Name == id.Text && ReferenceEquals(d.Condition, route.Conditions.True)).Take(2).ToArray();
+            if (globals.Length == 1) return TypeKey(globals[0].Symbol.Type);
+            if (type.Name == id.Text) return null;
+        }
+        if (node.Kind == HlslNodeKind.IndexExpression && child != null &&
+            type.Kind == HlslTypeKind.Unknown &&
+            ArgumentType(route, unit, child, token, depth+1) is { } obj)
+            return ResourceElement(obj, "[]");
+        if (node.Kind == HlslNodeKind.CallExpression && child?.Kind == HlslNodeKind.MemberExpression &&
+            child.Elements[0] is HlslNode receiverNode && child.Elements[^1] is HlslToken method &&
+            ArgumentType(route, unit, receiverNode, token, depth+1) is { } resource)
+            return ResourceElement(resource, method.Text);
+        if (node.Kind == HlslNodeKind.IndexExpression && child != null &&
+            unit.Semantics.ExpressionTypes.TryGetValue(child, out var matrix) &&
+            matrix.Kind == HlslTypeKind.Matrix && matrix.ElementType != null)
+            return matrix.ElementType.Name + matrix.Name[^1];
+        if (node.Kind == HlslNodeKind.ConditionalExpression)
+        {
+            var arms = node.Elements.OfType<HlslNode>().Skip(1).ToArray();
+            if (arms.Length != 2) return null;
+            var left = ArgumentType(route, unit, arms[0], token, depth+1);
+            return left != null && left == ArgumentType(route, unit, arms[1], token, depth+1) ? left : null;
+        }
+        if (node.Kind == HlslNodeKind.BinaryExpression && child != null &&
+            node.Elements.LastOrDefault() is HlslNode rhs && node.Elements[1] is HlslToken op &&
+            op.Text is "+" or "-" or "*" or "/" or "%")
+        {
+            var lhsType = ArgumentType(route, unit, child, token, depth+1);
+            return lhsType != null && lhsType == ArgumentType(route, unit, rhs, token, depth+1) ? lhsType : null;
+        }
+        if (node.Kind == HlslNodeKind.CallExpression && child?.Kind == HlslNodeKind.NameExpression &&
+            type.Kind == HlslTypeKind.Unknown && unit.Original(child.Span) is { } name)
+        {
+            var found = GuardedLookup.Query(route.Analysis, route.Conditions, name.Uri, name.Span.Start, token);
+            if (found.Truncated || found.Status != GuardedQueryStatus.Resolved) return null;
+            int count = node.Elements.OfType<HlslNode>().Count()-1;
+            var candidates = found.Candidates.Where(c => c.Symbol.FunctionSignature != null &&
+                GuardedReferenceArity.Keep(c, count)).ToArray();
+            var resolved = ResolveCall(route, unit, node, candidates, token, depth+1);
+            var returns = (resolved?.Select(m => m.Result) ?? candidates.Where(c => Template(c) == null)
+                .Select(c => TypeKey(c.Symbol.Type))).Distinct().Take(2).ToArray();
+            return returns.Length == 1 ? returns[0] : null;
+        }
+        if (node.Kind == HlslNodeKind.LiteralExpression && node.Elements.FirstOrDefault() is HlslToken literal)
+        {
+            var text = literal.Text;
+            if (text is "true" or "false") return "bool";
+            if (text.EndsWith("u", StringComparison.OrdinalIgnoreCase)) return "uint";
+            if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return "int";
+            if (text.EndsWith("h", StringComparison.OrdinalIgnoreCase)) return "half";
+            if (text.EndsWith("f", StringComparison.OrdinalIgnoreCase)) return "float";
+        }
+        if (type.Name != "?" && (type.Kind != HlslTypeKind.Unknown ||
+            node.Kind != HlslNodeKind.CallExpression)) return TypeKey(type);
+        if (node.Kind == HlslNodeKind.MemberExpression && child != null &&
+            node.Elements.LastOrDefault() is HlslToken field)
+        {
+            string mask = field.Text;
+            var receiver = ArgumentType(route, unit, child, token, depth+1);
+            if (mask.Length is >= 1 and <= 4 && receiver is { } vec &&
+                vec.Length > 1 && vec[^1] is >= '1' and <= '4' &&
+                vec[..^1] is "float" or "half" or "int" or "uint" or "bool" or "double" or "min16float")
+            {
+                int n = vec[^1]-'0';
+                if (mask.All("xyzw"[..n].Contains) || mask.All("rgba"[..n].Contains))
+                    return mask.Length == 1 ? vec[..^1] : vec[..^1] + mask.Length;
+            }
+            if (unit.Original(field.Span) is { } origin)
+            {
+                var found = GuardedLookup.Query(route.Analysis, route.Conditions, origin.Uri, origin.Span.Start, token);
+                if (!found.Truncated && found.Status == GuardedQueryStatus.Resolved && found.Candidates.Count == 1)
+                    return TypeKey(found.Candidates[0].Symbol.Type);
+            }
+            if (receiver != null)
+            {
+                var fields = Fields(route, receiver).Where(f => f.Symbol.Name == mask).Take(2).ToArray();
+                if (fields.Length == 1) return TypeKey(fields[0].Symbol.Type);
+            }
+        }
+        return null;
+    }
+
+    // Count the arguments on the expanded call tree, never by counting commas
+    // in source text. Keep all candidates when the evidence is inconclusive.
+    private static IReadOnlyList<GuardedLookupCandidate> NarrowCall(RoutedHlslEntry route,
+        string uri, int offset, IReadOnlyList<GuardedLookupCandidate> candidates, CancellationToken token)
+    {
+        if (candidates.Count < 2 || candidates.Any(c => c.Symbol.Kind != HlslSymbolKind.Function))
+            return candidates;
+        try
+        {
+            var selected = new List<GuardedLookupCandidate>();
+            foreach (var region in route.Analysis.Regions)
+            {
+                var composition = region.Composition;
+                foreach (int at in composition.Offsets(uri, offset))
+                {
+                    var binding = composition.Semantics.Bindings.FirstOrDefault(b => b.Span.Start == at);
+                    if (binding == null || GuardedReferenceArity.Count(composition, binding.Span, token) is not int count)
+                        return candidates;
+                    var matches = candidates.Where(c => GuardedReferenceArity.Keep(c, count)).ToArray();
+                    if (matches.Length == 0) return candidates;
+                    var call = composition.Semantics.ExpressionTypes.Keys.FirstOrDefault(n =>
+                        n.Kind == HlslNodeKind.CallExpression && n.Elements[0].Span.Equals(binding.Span));
+                    if (matches.Length > 1 && call != null &&
+                        ResolveCall(route, composition, call, matches, token) is { } best)
+                    {
+                        selected.AddRange(best.Select(m => m.Candidate));
+                        continue;
+                    }
+                    var ranked = matches.Length > 1
+                        ? GuardedReferenceArity.Rank(route.Analysis, route.Conditions, region, binding.Span, matches, token)
+                        : null;
+                    selected.AddRange(ranked is { Count: > 0 } ? ranked : matches);
+                }
+            }
+            return selected.Count == 0 ? candidates : selected;
+        }
+        catch (GuardedQueryBudgetException) { return candidates; }
+    }
+
+    // Macro invocations can disappear entirely in the expanded program.
+    // Use the version at the physical use, before subsequent redefinitions.
+    private static ProgramHit[]? SourceDefinition(RoutedHlslEntry route, string uri, int start,
+        CancellationToken token)
+    {
+        var pp = route.Preprocessing;
+        var result = new List<ProgramHit>();
+        void Add(MacroToken name, string kind)
+        {
+            if (!name.HasPhysicalSource || route.PhysicalSource(name.Uri) is not { } file ||
+                name.Span.End > file.Length) return;
+            var a = file.GetPosition(name.Span.Start);
+            var b = file.GetPosition(name.Span.End);
+            result.Add(new(name.Text, kind, name.Uri, a.Line, a.Character, b.Line, b.Character));
+        }
+        foreach (var fragment in pp.Output.Fragments)
+        {
+            var tokens = fragment.Tokens;
+            if (tokens.Count == 0 || tokens[0].Uri != uri || tokens[0].Span.Start > start ||
+                tokens[^1].Span.End <= start || !ReferenceEquals(fragment.Condition, pp.Conditions.True)) continue;
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                if (tokens[i].Span.Start != start) continue;
+                var name = tokens[i].Text;
+                var bindings = pp.Macros.AtVersion(name, fragment.MacroVersion, token);
+                foreach (var binding in bindings)
+                {
+                    if (binding.Definition is not { } def || !ReferenceEquals(binding.Condition, pp.Conditions.True)) continue;
+                    if (def.Parameters == null || (i + 1 < tokens.Count && tokens[i+1].Text == "("))
+                        Add(def.Name, "macro");
+                }
+                if (i + 1 < tokens.Count && tokens[i+1].Text == "::")
+                {
+                    foreach (var f in pp.Output.Fragments)
+                    {
+                        if (!ReferenceEquals(f.Condition, pp.Conditions.True)) continue;
+                        for (int j = 1; j < f.Tokens.Count; j++)
+                            if (f.Tokens[j-1].Text == "namespace" && f.Tokens[j].Text == name)
+                                Add(f.Tokens[j], "namespace");
+                    }
+                }
+                break;
+            }
+        }
+        return result.Count > 0 ? result.Distinct().ToArray() : null;
+    }
+
+    private static string? Signature(HlslSymbol symbol)
+    {
+        if (symbol.Kind == HlslSymbolKind.Structure) return "struct " + NamespaceProjection.Display(symbol.Name);
+        if (symbol.Signature is not { } raw) return null;
+        return string.Join(" ", raw.Split(' ').Select(NamespaceProjection.Display))
+            .Replace(" ( ", "(").Replace(" )", ")").Replace(" ,", ",").Replace(" [ ", "[").Replace(" ]", "]").Replace(" < ", "<").Replace(" >", ">");
     }
 
     private static ProgramHit? Target(ComposedHlsl composition,HlslSymbol symbol)
@@ -422,12 +850,19 @@ internal sealed class ProgramAnalysis
         if (composition.Original(symbol.Declaration) is not { } origin) return null;
         var start = origin.Source.GetPosition(origin.Span.Start);
         var end = origin.Source.GetPosition(origin.Span.End);
-        return new ProgramHit(symbol.Name,symbol.Type.Name,origin.Uri,start.Line,start.Character,end.Line,end.Character);
+        var signature = Signature(symbol);
+        var info = EditorSyntax.Get(composition.FindOriginToken(symbol.Declaration.Start, static () => {}));
+        if (info?.Parameters is { } args)
+            signature = "template<" + string.Join(", ", args.Select((t,i) => info.Kinds![i] + " " + t)) + "> " + signature;
+        if (info?.Specialization is { } special && signature != null && signature.IndexOf('(') is int at && at > 0)
+            signature = signature.Insert(at, "<" + string.Join(", ", special) + ">");
+        return new ProgramHit(NamespaceProjection.Display(symbol.Name), NamespaceProjection.Display(symbol.Type.Name),
+            origin.Uri, start.Line, start.Character, end.Line, end.Character, signature);
     }
 }
 
 internal sealed record ProgramHit(string name, string type, string? uri=null,
-    int line=0,int column=0,int endLine=0,int endColumn=0);
+    int line=0,int column=0,int endLine=0,int endColumn=0,string? signature=null,int kind=5);
 [JsonSerializable(typeof(ProgramHit[]))]
 internal partial class ProgramJson : JsonSerializerContext { }
 

@@ -38,9 +38,13 @@ struct DocState {
     text: Arc<String>,
     context_seq: u64,
     available_contexts: Vec<ShaderContext>,
+    pinned: bool,
     selected_context_id: Option<String>,
     enabled_keywords: HashSet<String>,
     projection: ProjectionResult,
+    callers: Vec<u8>,
+    caller_entries: Option<Vec<shaderlab::EntryPoint>>,
+    inherited_stage: Option<(ShaderStageKind, std::ops::RangeInclusive<u32>)>,
     validated_macros: dxc::ValidatedMacros,
     cached_semantic_tokens: Option<(i64, u64, Value)>,
 }
@@ -68,7 +72,9 @@ impl DocState {
             .as_ref()
             .is_some_and(|id| !contexts.iter().any(|c| &c.id == id))
         {
+            self.inherited_stage = None;
             self.selected_context_id = None;
+            self.pinned = false;
         }
         let old = std::mem::replace(&mut self.available_contexts, contexts);
         old.len() != self.available_contexts.len()
@@ -176,19 +182,140 @@ impl DocState {
                 }
             }
         }
-        self.projection = if self.is_shaderlab() {
-            let mut programs = self.available_contexts.iter().peekable();
-            preprocessor::project_programs(&self.text, &env, true, |line| {
-                let ctx = programs.next_if(|ctx| ctx.block_start_line == line)?;
-                Some(MacroEnv::from_context(
-                    &self.keywords_for(ctx),
-                    ctx.target,
-                    ctx.primary_entry().map(|ep| stage_to_macro(ep.stage)),
-                ))
-            })
-        } else {
-            project_source(&self.text, &env, false)
+
+        let mut alternatives = Vec::new();
+        let active = self.active_context();
+        for ctx in &self.available_contexts {
+            if !self.is_shaderlab() && active.is_none_or(|a| a.id != ctx.id) {
+                continue;
+            }
+            for ep in &ctx.entry_points {
+                if Some(ep.stage) != ctx.primary_entry().map(|e| e.stage)
+                    && !alternatives.contains(&ep.stage)
+                {
+                    alternatives.push(ep.stage);
+                }
+            }
+        }
+        let project = |stage: Option<ShaderStageKind>| {
+            let configure =
+                |ctx: &ShaderContext, mut env: MacroEnv| {
+                    if let Some(st) = stage
+                        .filter(|s| ctx.entry_points.iter().any(|e| e.stage == *s))
+                        .or_else(|| ctx.primary_entry().map(|ep| ep.stage))
+                    {
+                        for other in [
+                            "SHADER_STAGE_VERTEX",
+                            "SHADER_STAGE_FRAGMENT",
+                            "SHADER_STAGE_HULL",
+                            "SHADER_STAGE_DOMAIN",
+                            "SHADER_STAGE_GEOMETRY",
+                            "SHADER_STAGE_COMPUTE",
+                        ] {
+                            env.defined.remove(other);
+                            env.undefined.insert(other.into());
+                        }
+                        env.defined.insert(stage_to_macro(st).into(), 1);
+                        env.undefined.remove(stage_to_macro(st));
+                        for name in ctx.keyword_groups.iter().flat_map(|g| {
+                            g.keywords.iter().filter(|k| !k.bytes().all(|b| b == b'_'))
+                        }) {
+                            if env.defined.contains_key(name) && !ctx.keyword_in_stage(name, st) {
+                                env.defined.remove(name);
+                                env.undefined.insert(name.clone());
+                            }
+                        }
+                    }
+                    env
+                };
+            let base = active
+                .map(|ctx| configure(ctx, env.clone()))
+                .unwrap_or_else(|| env.clone());
+            if self.is_shaderlab() {
+                let mut programs = self.available_contexts.iter().peekable();
+                preprocessor::project_programs(&self.text, &base, true, |line| {
+                    let ctx = programs.next_if(|ctx| ctx.block_start_line == line)?;
+                    Some(configure(
+                        ctx,
+                        MacroEnv::from_context(&self.keywords_for(ctx), ctx.target, None),
+                    ))
+                })
+            } else {
+                project_source(&self.text, &base, false)
+            }
         };
+        let mut projection = project(None);
+
+        let mut callers = vec![0; projection.active_lines.len()];
+        let split = !alternatives.is_empty()
+            && (self.text.contains("SHADER_STAGE_")
+                || self
+                    .available_contexts
+                    .iter()
+                    .filter(|ctx| self.is_shaderlab() || active.is_some_and(|a| a.id == ctx.id))
+                    .any(|ctx| {
+                        ctx.keyword_groups.iter().any(|g| {
+                            g.keywords.iter().any(|k| {
+                                (self.enabled_keywords.contains(k)
+                                    || g.implicit_default() == Some(k.as_str()))
+                                    && self.text.contains(k)
+                                    && alternatives
+                                        .iter()
+                                        .chain(ctx.primary_entry().map(|e| &e.stage))
+                                        .any(|st| !ctx.keyword_in_stage(k, *st))
+                            })
+                        })
+                    }));
+        // An unsplit include has exactly one context. Calls depends only
+        // on its projected tokens and entry points, not the keyword list.
+        let entries = active
+            .filter(|_| !split && !self.is_shaderlab() && !alternatives.is_empty())
+            .map(|c| &c.entry_points);
+        if entries.is_some()
+            && entries == self.caller_entries.as_ref()
+            && projection.projected_text == self.projection.projected_text
+            && callers.len() == self.callers.len()
+        {
+            callers.clone_from(&self.callers);
+        } else if !alternatives.is_empty() {
+            self.collect_callers(&projection, None, split, &mut callers);
+        }
+        if split {
+            let mut others = Vec::new();
+            for stage in alternatives {
+                let other = project(Some(stage));
+                self.collect_callers(&other, Some(stage), true, &mut callers);
+                others.push((stage, other));
+            }
+            let mut stages = callers
+                .iter()
+                .enumerate()
+                .map(|(i, &m)| {
+                    if m.count_ones() != 1 {
+                        return None;
+                    }
+                    self.context_at(Position {
+                        line: i as u32,
+                        character: 0,
+                    })?
+                    .entry_points
+                    .iter()
+                    .find(|e| program::bit(e.stage) == m)
+                    .map(|e| e.stage)
+                })
+                .collect::<Vec<_>>();
+            for (stage, other) in others {
+                projection.merge_stage(&self.text, other, &mut stages, stage);
+            }
+            for (mask, st) in callers.iter_mut().zip(stages) {
+                if let Some(s) = st {
+                    *mask = program::bit(s);
+                }
+            }
+        }
+        self.caller_entries = entries.cloned();
+        self.callers = callers;
+        self.projection = projection;
         self.cached_semantic_tokens = None;
     }
 }
@@ -204,7 +331,44 @@ fn stage_to_macro(stage: ShaderStageKind) -> &'static str {
     }
 }
 
+// A definition response may only be a preview. Consume this hint on opening
+// the exact target, or on a confirmed caret move to its destination line.
+struct Navigation {
+    target: String,
+    same_document: bool,
+    line: u32,
+    context: String,
+    stage: Option<ShaderStageKind>,
+    keywords: HashSet<String>,
+    created: std::time::Instant,
+}
+
+impl Navigation {
+    fn apply(self, doc: &mut DocState) -> bool {
+        if self.created.elapsed().as_secs() >= 5
+            || doc.is_shaderlab()
+            || (doc.pinned && !self.same_document)
+            || !doc.available_contexts.iter().any(|c| c.id == self.context)
+        {
+            return false;
+        }
+        if self.same_document
+            && (doc.active_context().is_none_or(|c| c.id != self.context)
+                || doc.enabled_keywords != self.keywords)
+        {
+            return false;
+        }
+        doc.inherited_stage = self
+            .stage
+            .map(|stage| (stage, doc.navigation_extent(self.line)));
+        doc.selected_context_id = Some(self.context);
+        doc.enabled_keywords = self.keywords;
+        true
+    }
+}
+
 struct Server {
+    navigation: Option<Navigation>,
     writer: Arc<Mutex<BufWriter<Stdout>>>,
     ws: Option<UnityWorkspace>,
     index: ShaderIndex,
@@ -223,6 +387,7 @@ struct Server {
 impl Server {
     fn new(writer: Arc<Mutex<BufWriter<Stdout>>>) -> Self {
         Self {
+            navigation: None,
             writer,
             ws: None,
             index: ShaderIndex::default(),
@@ -273,7 +438,7 @@ impl Server {
                     "version": doc.version,
                 },
                 "items": items,
-                "trackLine":track && doc.available_contexts.len()>1,
+                "trackLine":self.context_lines && doc.available_contexts.len()>1,
             }),
         );
         self.send(&msg);
@@ -469,6 +634,11 @@ impl Server {
         } else {
             false
         };
+        if opening && self.navigation.as_ref().is_some_and(|n| n.target == uri) {
+            if let Some(hint) = self.navigation.take() {
+                hint.apply(doc);
+            }
+        }
         doc.recompute_projection();
         self.sync_and_schedule(uri, delay, opening || menu);
         self.refresh_dependents(&path, structural);
@@ -560,8 +730,12 @@ impl Server {
             text: Arc::new(text),
             context_seq: 1,
             available_contexts: Vec::new(),
+            pinned: false,
             selected_context_id: None,
             enabled_keywords: HashSet::new(),
+            callers: Vec::new(),
+            caller_entries: None,
+            inherited_stage: None,
             projection: ProjectionResult {
                 projected_text: String::new(),
                 inactive_regions: Vec::new(),
@@ -589,7 +763,22 @@ impl Server {
         let Some(doc) = self.docs.get_mut(&uri) else {
             return;
         };
-        if !doc.is_shaderlab() || doc.version != version {
+        if doc.version != version {
+            return;
+        }
+        if !doc.is_shaderlab() {
+            if self
+                .navigation
+                .as_ref()
+                .is_some_and(|n| n.target == uri && u64::from(n.line) == line)
+                && self.navigation.take().is_some_and(|hint| hint.apply(doc))
+            {
+                doc.context_seq += 1;
+                doc.recompute_projection();
+                self.signatures.forget_call(&uri);
+                self.sync_and_schedule(&uri, 75, true);
+                self.send_semantic_refresh();
+            }
             return;
         }
         let Some(ctx) = doc
@@ -633,6 +822,7 @@ impl Server {
                 doc.version = v;
             }
             Arc::make_mut(&mut self.index.open).remove(&doc.path);
+            doc.inherited_stage = None;
             apply_content_changes(Arc::make_mut(&mut doc.text), changes);
             self.update_source(&uri, false, 180);
         }
@@ -706,6 +896,26 @@ impl Server {
         }
 
         let is_sl = doc.is_shaderlab();
+        let end = protocol::utf16_pos_to_byte_offset(
+            &doc.text,
+            pos.line as usize,
+            pos.character as usize,
+        );
+        let before =
+            doc.text[..end].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if before.ends_with("::") && doc.context_at(pos).is_some() {
+            let items = self
+                .ownself
+                .as_mut()
+                .and_then(|own| own.program(doc, pos, "scope", None))
+                .unwrap_or_else(|| json!([]));
+            let mut res = json!({"isIncomplete":false,"items":items});
+            if self.snippets {
+                completion::call_snippets(&mut res, &doc.text, pos);
+            }
+            self.send(&response_ok(id, res));
+            return;
+        }
         // Fast local path for Rider-grade HLSL semantics, `#pragma`, `#if defined(...)`, and ShaderLab states
         if let Some(local_res) = try_local_completion(
             doc.text.as_str(),
@@ -752,6 +962,25 @@ impl Server {
                 .unwrap_or(Value::Null),
             None => json!({ "isIncomplete": false, "items": [] }),
         };
+        let mut raw = raw;
+        if end - before.len() >= 2 && !before.ends_with('.') && !before.trim_end().ends_with('#') {
+            if let Some(Value::Array(mut imported)) = self
+                .ownself
+                .as_mut()
+                .and_then(|own| own.program(doc, pos, "scope", None))
+            {
+                let items = if raw.is_array() {
+                    raw.as_array_mut()
+                } else {
+                    raw.get_mut("items").and_then(Value::as_array_mut)
+                };
+                if let Some(items) = items {
+                    items.append(&mut imported);
+                } else {
+                    raw = Value::Array(imported);
+                }
+            }
+        }
         let mut res = enhance_completion(raw, text_arc.as_str(), pos, is_sl);
         if self.snippets {
             self.signatures.seed(doc, pos, &res);
@@ -760,7 +989,34 @@ impl Server {
         self.send(&response_ok(id, res));
     }
 
+    fn definition_result(&mut self, id: Value, source: &str, pos: Position, result: Value) {
+        self.navigation = (|| {
+            let [location] = result.as_array()?.as_slice() else {
+                return None;
+            };
+            let target = canonicalize_uri(location["uri"].as_str()?);
+
+            let doc = self.docs.get(source)?;
+            let ctx = doc.context_at(pos)?;
+            let line = location.pointer("/range/start/line")?.as_u64()? as u32;
+            if target == source && (line == pos.line || doc.stage_at(ctx, pos).is_none()) {
+                return None;
+            }
+            Some(Navigation {
+                same_document: target == source,
+                target,
+                line,
+                context: ctx.id.clone(),
+                stage: doc.stage_at(ctx, pos),
+                keywords: doc.enabled_keywords.clone(),
+                created: std::time::Instant::now(),
+            })
+        })();
+        self.send(&response_ok(id, result));
+    }
+
     fn handle_definition(&mut self, id: Value, params: &Value) {
+        self.navigation = None;
         let Some(raw_uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
             self.send(&response_ok(id, Value::Null));
             return;
@@ -804,7 +1060,7 @@ impl Server {
                         uri: path_to_uri(&resolved),
                         range: Range::new(0, 0, 0, 0),
                     };
-                    self.send(&response_ok(id, json!([loc])));
+                    self.definition_result(id, &uri, pos, json!([loc]));
                     return;
                 }
             }
@@ -814,13 +1070,15 @@ impl Server {
         if let Some(ep) = self.index.find_pragma_entry_at(&doc.path, pos) {
             if doc.is_shaderlab() {
                 if let Some((path, range)) = self.index.direct_entry(&doc.path, &doc.text, &ep) {
-                    self.send(&response_ok(
+                    self.definition_result(
                         id,
+                        &uri,
+                        pos,
                         json!([Location {
                             uri: path_to_uri(&path),
                             range
                         }]),
-                    ));
+                    );
                     return;
                 }
             }
@@ -829,7 +1087,7 @@ impl Server {
                 .as_mut()
                 .and_then(|own| own.program(doc, pos, "entry", Some(&ep)))
             {
-                self.send(&response_ok(id, result));
+                self.definition_result(id, &uri, pos, result);
                 return;
             }
             if let Some(ws) = &self.ws {
@@ -843,7 +1101,7 @@ impl Server {
                         uri: path_to_uri(&target_path),
                         range,
                     };
-                    self.send(&response_ok(id, json!([loc])));
+                    self.definition_result(id, &uri, pos, json!([loc]));
                     return;
                 }
             }
@@ -858,7 +1116,7 @@ impl Server {
             .as_mut()
             .and_then(|own| own.program(doc, pos, "definition", None))
         {
-            self.send(&response_ok(id, result));
+            self.definition_result(id, &uri, pos, result);
             return;
         }
         // 3. Delegate to ownself on projected active buffer & filter inactive hits
@@ -876,7 +1134,7 @@ impl Server {
             None => Value::Null,
         };
         let filtered = filter_definitions(raw, &uri, &doc.projection);
-        self.send(&response_ok(id, filtered));
+        self.definition_result(id, &uri, pos, filtered);
     }
 
     fn handle_hover(&mut self, id: Value, params: &Value) {
@@ -915,10 +1173,8 @@ impl Server {
             forwarded["activeMacroNames"] = json!(names);
         }
         let raw = match &mut self.ownself {
-            Some(own) => doc
-                .member_at(pos)
-                .then(|| own.program(doc, pos, "hover", None))
-                .flatten()
+            Some(own) => own
+                .program(doc, pos, "hover", None)
                 .or_else(|| own.call("textDocument/hover", forwarded).ok())
                 .unwrap_or(Value::Null),
             None => Value::Null,
@@ -1169,8 +1425,12 @@ impl Server {
                             ));
                             return;
                         }
+                        doc.pinned = true;
+                        doc.inherited_stage = None;
                         doc.selected_context_id = matched;
                     } else {
+                        doc.pinned = false;
+                        doc.inherited_stage = None;
                         doc.selected_context_id = None;
                     }
                     doc.context_seq += 1;
@@ -1235,6 +1495,7 @@ impl Server {
                             }
                         }
                     }
+                    doc.pinned = true;
                     doc.context_seq += 1;
                     doc.recompute_projection();
                     Some((
@@ -1287,6 +1548,7 @@ impl Server {
                         // Keep requested selections; the active group resolves suppression.
                         doc.enabled_keywords.insert(keyword.to_string());
                     }
+                    doc.pinned = true;
                     doc.context_seq += 1;
                     doc.recompute_projection();
                     Some((

@@ -15,7 +15,7 @@ static TRIVIA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)/\*.*?(?:\*/|\z)|//[^\n]*|"(?:\\.|[^"\\])*(?:"|\z)"#).unwrap()
 });
 static DECL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(\w+(?:<[^()\n;{}]+>)?)\s+(\w+)\s*\(([^(){};]*)\)").unwrap());
+    LazyLock::new(|| Regex::new(r"\b([\w:]+(?:<[^()\n;{}]+>)?)\s+([\w:]+)\s*\(([^(){};]*)\)").unwrap());
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:bool|int|uint|half|float|double|fixed|min16float)([1-4]?(?:x[1-4])?)$")
         .unwrap()
@@ -395,6 +395,27 @@ pub fn help(
     let end = utf16_pos_to_byte_offset(src, line, pos.character as usize);
     let prefix = clean(&src[..end]);
     let call = call_at(&prefix)?;
+    // A short name alone cannot key namespace overloads. Ask the selected
+    // preprocessed program before consulting the document-wide header cache.
+    let callee_end = call.start + call.name.len();
+    let qualified = prefix[..call.start].ends_with("::");
+    if qualified || (!automatic && doc.context_at(pos).is_some()) {
+        let pre = &src[..callee_end];
+        let at = Position {
+            line: pre.bytes().filter(|&b| b == b'\n').count() as u32,
+            character: pre.rsplit('\n').next()?.encode_utf16().count() as u32,
+        };
+        let name = prefix[..callee_end]
+            .rsplit(|c:char| !c.is_ascii_alphanumeric() && c!='_' && c!=':')
+            .next()?;
+        if let Some(raw) = worker.as_mut().and_then(|w|w.program(doc,at,"overloads",None)) {
+            let items = declarations(raw["contents"]["value"].as_str()?,name);
+            if !items.is_empty() {
+                return format_signatures(&call,&prefix,&items,&mut HashMap::new(),worker,doc);
+            }
+        }
+        if qualified {return Some(Value::Null);}
+    }
     let after = src[end..].strip_prefix(')').unwrap_or(&src[end..]);
     cache.select(&doc.uri, doc.context_seq, &src[..call.start], after);
     let unresolved = match cache.functions.get(call.name) {

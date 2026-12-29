@@ -1,0 +1,127 @@
+--- a/src/ShaderLab.Semantics/HlslBinder.cs
++++ b/src/ShaderLab.Semantics/HlslBinder.cs
+@@ -450,8 +450,13 @@
+             HlslToken? name = DirectTokens(type).FirstOrDefault(t => Word(t) && !IsModifier(t.Text));
+             if (name == null) { return Unknown; }
+             HlslType result = ParseType(name.Text);
+-            if (name.Text == "Texture2D" || name.Text == "Texture2DArray" || name.Text == "TextureCube" || name.Text == "SamplerState")
++            if (name.Text == "vector" || name.Text == "matrix")
+             {
++                string full = string.Concat(DirectTokens(type).SkipWhile(t => t != name).Select(t => t.Text));
++                if (full.EndsWith(">", StringComparison.Ordinal)) result = new HlslType(full, HlslTypeKind.Unknown);
++            }
++            if (result.Kind == HlslTypeKind.Resource)
++            {
+                 result = new HlslType(result.Name, result.Kind, resourceSyntax: ResourceTypeSyntax(type, name));
+             }
+             return declaration == null ? result : ArrayType(result, declaration);
+--- a/src/ShaderLab.Syntax/Hlsl/HlslParser.cs
++++ b/src/ShaderLab.Syntax/Hlsl/HlslParser.cs
+@@ -486,6 +486,12 @@
+         }
+         private bool LooksLikeBuiltinCast()
+         {
++            if (Peek(2) == "<" && (Peek(1) == "vector" || Peek(1) == "matrix"))
++            {
++                int end = Peek(1) == "vector" ? 6 : 8;
++                return Peek(4) == "," && (end == 6 || Peek(6) == ",") &&
++                    Peek(end) == ">" && Peek(end + 1) == ")";
++            }
+             if (Peek(2) != ")") { return false; }
+             string name = Peek(1);
+             foreach (string scalar in new[] { "float", "half", "double", "int", "uint", "bool" })
+--- a/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/GuardedDeclarations.cs
+@@ -42,7 +42,7 @@
+         public ComposedHlsl Composition { get; }
+     }
+     /// <summary>Local declaration collection only. Not a replacement for scope-aware reference binding.</summary>
+-    public sealed class GuardedDeclarations
++    public sealed partial class GuardedDeclarations
+     {
+         public GuardedAnalysisStatus Status { get; internal set; }
+         public IReadOnlyList<GuardedRejectionDetail> RejectionDetails { get; private set; } = System.Array.Empty<GuardedRejectionDetail>();
+--- a/src/ShaderLab.LanguageServer/Analysis/RoutedHlslEntry.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/RoutedHlslEntry.cs
+@@ -11,7 +11,7 @@
+ {
+     /// <summary>Owns one entry's accepted analysis and a bounded, lazy compatibility attempt.</summary>
+     public enum HlslCompatibilityReason { UnsupportedAnalysis, UnsupportedQuery, EditorRecovery }
+-    public sealed class RoutedHlslEntry
++    public sealed partial class RoutedHlslEntry
+     {
+         private readonly IReadOnlyList<HlslSource> segments;
+         private readonly string uri;
+--- a/src/ShaderLab.Workspaces/DependencySnapshot.cs
++++ b/src/ShaderLab.Workspaces/DependencySnapshot.cs
+@@ -161,6 +161,26 @@
+                     foreach (var path in pair.Value) { token.ThrowIfCancellationRequested(); units += 1 + path.Length; }
+                 }
+                 return (sources.AsReadOnly(), units);
++            }
++        }
++        public bool ContainsPath(string path) { lock (gate) return reads.ContainsKey(path); }
++        // Fork only after IsCurrent has validated every other recorded read.
++        public DependencySnapshot? WithOverlay(WorkspaceFile before, WorkspaceFile after)
++        {
++            lock (gate)
++            {
++                if (!before.IsOverlay || !after.IsOverlay || before.Uri != after.Uri ||
++                    !reads.TryGetValue(before.Path, out var previous) || !ReferenceEquals(before, previous)) return null;
++                long total = characters - before.Snapshot.Length + after.Snapshot.Length;
++                if (total > maximumCharacters) return null;
++                var copy = new DependencySnapshot(provider, maximumFiles, maximumCharacters, captureReadFailures);
++                foreach (var p in reads) copy.reads.Add(p.Key, p.Value);
++                copy.reads[before.Path] = after;
++                copy.characters = total;
++                foreach (var p in failedReads) copy.failedReads.Add(p.Key, p.Value);
++                foreach (var p in directories) copy.directories.Add(p.Key, p.Value);
++                foreach (var p in fileSystemEntries) copy.fileSystemEntries.Add(p.Key, p.Value);
++                return copy;
+             }
+         }
+         public WorkspaceFile? Captured(string path)
+--- a/src/ShaderLab.Preprocessing/ConditionalOutput.cs
++++ b/src/ShaderLab.Preprocessing/ConditionalOutput.cs
+@@ -31,6 +31,16 @@
+             this.maximumTokens = maximumTokens;
+         }
+         public IReadOnlyList<ConditionalOutputFragment> Fragments { get { return fragments.AsReadOnly(); } }
++        internal ConditionalOutput? Replace(ConditionalOutputFragment old, IReadOnlyList<MacroToken> replacement)
++        {
++            int size = tokens - old.Tokens.Count + replacement.Count;
++            if (size > maximumTokens) return null;
++            var copy = new ConditionalOutput(conditions, maximumTokens) { events = events, tokens = size };
++            foreach (var f in fragments)
++                copy.fragments.Add(ReferenceEquals(f, old)
++                    ? new ConditionalOutputFragment(f.Condition, replacement, f.IncludeInstance, f.MacroVersion) : f);
++            return copy;
++        }
+         public void Append(PresenceCondition condition, IEnumerable<MacroToken> source, string includeInstance, CancellationToken cancellation = default, int macroVersion = 0)
+         {
+             cancellation.ThrowIfCancellationRequested();
+--- a/src/ShaderLab.LanguageServer/Analysis/GuardedCallMembers.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/GuardedCallMembers.cs
+@@ -232,7 +232,7 @@
+         // Null means no recognized site: leave every existing direct-name member guard unchanged.
+         internal static GuardedQueryResult? Query(GuardedDeclarations entry, PresenceConditions conditions, string uri, int offset, CancellationToken cancellation, GuardedCallBudget budget)
+         {
+-            var sites = entry.CallSites;
++            var sites = entry.SitesAt(uri, offset, cancellation);
+             if (sites == null || !sites.HasPossible(uri, offset, cancellation)) { return null; }
+             var analyzer = new GuardedCallMembers(entry, conditions, budget, cancellation);
+             var staged = new List<GuardedCallMemberResult>(); bool other = false;
+--- a/src/ShaderLab.LanguageServer/Analysis/ComposedHlsl.cs
++++ b/src/ShaderLab.LanguageServer/Analysis/ComposedHlsl.cs
+@@ -13,6 +13,11 @@
+ {
+     public sealed class ComposedHlsl
+     {
++        internal ComposedHlsl Remap(IReadOnlyList<MacroToken> tokens, DependencySnapshot snapshot)
++        {
++            var map = Map.Select((item, i) => (item.Span, tokens[i])).ToList();
++            return new ComposedHlsl(Semantics, map, snapshot, hostUri, host);
++        }
+         private DocumentAnalysis? featureDocument;
+         private readonly string? singleUri;
+         private readonly HashSet<string>? multipleUris;

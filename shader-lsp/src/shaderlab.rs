@@ -143,17 +143,14 @@ impl ShaderContext {
     pub fn resolve_keyword_states(&self, user_enabled: &HashSet<String>) -> BTreeMap<String, bool> {
         let mut states: BTreeMap<String, bool> = BTreeMap::new();
         for g in &self.keyword_groups {
-            let selectable = g.selectable_keywords();
-            if selectable.is_empty() {
-                continue;
-            }
+            let selectable = g.keywords.iter().filter(|k| !k.bytes().all(|b| b == b'_'));
             // Pick highest-priority user-enabled keyword in this group (leftmost wins like Rider/Unity).
-            let chosen = selectable.iter().find(|kw| user_enabled.contains(*kw));
+            let chosen = selectable.clone().find(|kw| user_enabled.contains(*kw));
             let active = match chosen {
                 Some(kw) => Some(kw.as_str()),
                 None => g.implicit_default(),
             };
-            for kw in &selectable {
+            for kw in selectable {
                 let is_on = active == Some(kw.as_str());
                 // If a keyword appears in multiple groups, enabled wins over disabled.
                 let entry = states.entry(kw.clone()).or_insert(false);

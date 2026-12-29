@@ -61,7 +61,7 @@ def main():
         contexts = command("listContexts")["contexts"]
         assert [ctx["passName"] for ctx in contexts] == names, contexts
         for ctx in contexts[1:] + contexts[:1]:
-            line = pos_of(source, "#pragma vertex " + ctx["entryPoints"][0])["line"]
+            line = source[:source.index("HLSLPROGRAM", source.index('Name "' + ctx["passName"] + '"'))].count("\n") + 1
             result = diagnostics(
                 "winc/contextLine", textDocument={"uri": uri}, version=1, line=line
             )
@@ -72,12 +72,9 @@ def main():
             command("setVariant", clear=True, enable=flags)
             result = client.wait_for_diag(uri, before)
             assert not result, result
-        for version, needle in [(2, "float4 _BaseColor;"), (3, "float2 uv = i.uv;")]:
+        for version, needle in [(2, "HLSLINCLUDE"), (3, "HLSLPROGRAM")]:
             typo = "s4MissingType"
-            assert needle in source
-            broken = "\n" + source.replace(
-                needle, needle.replace(needle.split()[0], typo), 1
-            )
+            broken = "\n" + source.replace(needle, needle + "\n" + typo + " test;", 1)
             result = edit(version, broken)
             assert any(
                 d["severity"] == 1
